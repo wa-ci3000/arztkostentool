@@ -1,0 +1,11 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require('typescript');
+const vm = require('node:vm');
+const src = fs.readFileSync('src/money.ts','utf8');
+const js = ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+const exports = {}; vm.runInNewContext(js,{exports,Intl,Number,Math,RegExp});
+test('50:50 mit Rundung',()=>assert.deepEqual(JSON.parse(JSON.stringify(exports.splitCents(10001,50))),{beihilfe:5001,pkv:5000}));
+test('Betrag in deutscher Schreibweise',()=>assert.equal(exports.parseAmount('1.234,56 €'),123456));
+test('OCR bevorzugt Rechnungsbetrag',()=>assert.equal(exports.detectAmount('Leistung 25,00\nGesamtbetrag 150,00 EUR'),15000));

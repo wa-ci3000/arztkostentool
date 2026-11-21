@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "Arztkosten",
+    "slug": "arztkostentool",
+    "scheme": "arztkosten",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "de.arztkosten.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Rechnungen fotografieren",
+        "NSPhotoLibraryUsageDescription": "Rechnungen auswählen"
+      }
+    },
+    "android": {
+      "package": "de.arztkosten.app",
+      "permissions": [
+        "CAMERA"
+      ],
+      "edgeToEdgeEnabled": true
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Rechnungen fotografieren",
+          "photosPermission": "Rechnungen auswählen"
+        }
+      ],
+      "expo-sqlite",
+      "expo-text-extractor"
+    ]
+  }
+}

@@ -4,12 +4,14 @@ import PhotosUI
 import UIKit
 
 private enum BrandStyle {
-    static let navy = Color(red: 17/255, green: 31/255, blue: 55/255)
+    static let navy = Color(uiColor: .label)
+    static let hero = Color(red: 17/255, green: 31/255, blue: 55/255)
     static let teal = Color(red: 16/255, green: 164/255, blue: 160/255)
-    static let subtle = Color(red: 103/255, green: 120/255, blue: 141/255)
-    static let paper = Color(red: 246/255, green: 248/255, blue: 251/255)
-    static let border = Color(red: 225/255, green: 233/255, blue: 241/255)
-    static let orange = Color(red: 194/255, green: 111/255, blue: 53/255)
+    static let subtle = Color(uiColor: .secondaryLabel)
+    static let paper = Color(uiColor: .systemGroupedBackground)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let border = Color(uiColor: .separator)
+    static let orange = Color.orange
 }
 
 private struct WABox<Content: View>: View {
@@ -19,7 +21,7 @@ private struct WABox<Content: View>: View {
         content
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white, in: RoundedRectangle(cornerRadius: 20))
+            .background(BrandStyle.surface, in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(BrandStyle.border, lineWidth: 1))
     }
 }
@@ -226,6 +228,7 @@ struct InvoiceDetailView: View {
 struct ContentView: View {
     @StateObject private var store = InvoiceStore()
     @State private var showNew = false
+    @AppStorage("wa_ci_dark_mode") private var darkMode = false
     private var paid: Int { store.invoices.reduce(0) { $0 + $1.beihilfeReceived + $1.pkvReceived } }
     private var beihilfeOpen: Int { store.invoices.reduce(0) { $0 + $1.beihilfeOpen } }
     private var pkvOpen: Int { store.invoices.reduce(0) { $0 + $1.pkvOpen } }
@@ -235,10 +238,22 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("WA—CI  /  ARZTKOSTEN")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1.8)
-                        .foregroundStyle(BrandStyle.teal)
+                    HStack(alignment: .center) {
+                        Text("WA—CI  /  ARZTKOSTEN")
+                            .font(.caption2.weight(.bold))
+                            .tracking(1.8)
+                            .foregroundStyle(BrandStyle.teal)
+                        Spacer(minLength: 8)
+                        Button { darkMode.toggle() } label: {
+                            Label(darkMode ? "LIGHT" : "DARK",
+                                  systemImage: darkMode ? "sun.max.fill" : "moon.stars.fill")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(BrandStyle.surface, in: Capsule())
+                        }
+                        .accessibilityLabel(darkMode ? "Hellen Modus aktivieren" : "Dunklen Modus aktivieren")
+                    }
                     Text("Deine Erstattungen")
                         .font(.system(size: 32, weight: .bold, design: .rounded))
                         .foregroundStyle(BrandStyle.navy)
@@ -269,7 +284,7 @@ struct ContentView: View {
                     }
                     .padding(22)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BrandStyle.navy, in: RoundedRectangle(cornerRadius: 22))
+                    .background(BrandStyle.hero, in: RoundedRectangle(cornerRadius: 22))
 
                     WABox {
                         VStack(alignment: .leading, spacing: 14) {
@@ -303,7 +318,7 @@ struct ContentView: View {
                             .font(.headline)
                     }
                     .buttonStyle(.plain)
-                    .background(BrandStyle.navy, in: RoundedRectangle(cornerRadius: 15))
+                    .background(BrandStyle.hero, in: RoundedRectangle(cornerRadius: 15))
                     .foregroundStyle(.white)
 
                     Text("DEINE RECHNUNGEN")
@@ -366,7 +381,9 @@ struct ContentView: View {
                         .foregroundStyle(BrandStyle.subtle)
                         .padding(.top, 6)
                 }
-                .padding(20)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 28)
+                .padding(.top, 44)
             }
             .background(BrandStyle.paper)
             .toolbar(.hidden, for: .navigationBar)
@@ -374,6 +391,7 @@ struct ContentView: View {
             .sheet(isPresented: $showNew) { NewInvoiceView().environmentObject(store) }
         }
         .environmentObject(store)
+        .preferredColorScheme(darkMode ? .dark : .light)
     }
 }
 

@@ -207,6 +207,20 @@ struct InvoiceDetailView: View {
                 LabeledContent("Beihilfeanteil", value: "\(invoice.beihilfePercent.formatted()) %")
                 if let photoName = invoice.photoName, let image = UIImage(contentsOfFile: URL.documentsDirectory.appending(path: photoName).path) { Image(uiImage: image).resizable().scaledToFit() }
             }
+            if invoice.beihilfeOpen + invoice.pkvOpen > 0 {
+                Section {
+                    Button {
+                        invoice.beihilfeReceived = invoice.beihilfeClaim
+                        invoice.pkvReceived = invoice.pkvClaim
+                        store.update(invoice)
+                    } label: {
+                        Label("Vollständig erhalten", systemImage: "checkmark.circle.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .accessibilityHint("Vermerkt beide offenen Erstattungsbeträge von PKV und Beihilfe als vollständig erhalten")
+                }
+            }
             Section("Beihilfe") { PaymentRow(name: "Beihilfe", claim: invoice.beihilfeClaim, received: $invoice.beihilfeReceived) }
             Section("PKV") { PaymentRow(name: "PKV", claim: invoice.pkvClaim, received: $invoice.pkvReceived) }
             Section {
@@ -228,6 +242,8 @@ struct InvoiceDetailView: View {
 struct ContentView: View {
     @StateObject private var store = InvoiceStore()
     @State private var showNew = false
+    @State private var invoiceToDelete: Invoice?
+    @State private var confirmingListDelete = false
     @AppStorage("wa_ci_dark_mode") private var darkMode = false
     private var paid: Int { store.invoices.reduce(0) { $0 + $1.beihilfeReceived + $1.pkvReceived } }
     private var beihilfeOpen: Int { store.invoices.reduce(0) { $0 + $1.beihilfeOpen } }
@@ -340,6 +356,7 @@ struct ContentView: View {
                         }
                     }
                     ForEach(store.invoices) { invoice in
+                        VStack(spacing: 8) {
                         NavigationLink {
                             InvoiceDetailView(invoice: invoice)
                         } label: {
@@ -375,6 +392,19 @@ struct ContentView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        Button(role: .destructive) {
+                            invoiceToDelete = invoice
+                            confirmingListDelete = true
+                        } label: {
+                            Label("Rechnung löschen", systemImage: "trash")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(BrandStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                        }
                     }
                     Text("Privat und lokal – keine Cloud-Übertragung der Rechnungen.")
                         .font(.caption)
@@ -389,6 +419,15 @@ struct ContentView: View {
             .toolbar(.hidden, for: .navigationBar)
             .tint(BrandStyle.teal)
             .sheet(isPresented: $showNew) { NewInvoiceView().environmentObject(store) }
+            .confirmationDialog("Rechnung unwiderruflich löschen?", isPresented: $confirmingListDelete, titleVisibility: .visible) {
+                Button("Löschen", role: .destructive) {
+                    if let invoice = invoiceToDelete { store.delete(invoice) }
+                    invoiceToDelete = nil
+                }
+                Button("Abbrechen", role: .cancel) { invoiceToDelete = nil }
+            } message: {
+                Text("Die Rechnung und das gespeicherte Foto werden dauerhaft gelöscht.")
+            }
         }
         .environmentObject(store)
         .preferredColorScheme(darkMode ? .dark : .light)

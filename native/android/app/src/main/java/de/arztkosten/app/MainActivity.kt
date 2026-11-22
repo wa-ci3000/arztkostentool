@@ -6,6 +6,14 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.view.Gravity
+import android.view.inputmethod.InputType
 import android.net.Uri
 import android.os.Bundle
 import android.widget.*
@@ -55,95 +63,378 @@ class MainActivity: ComponentActivity() {
     private lateinit var db: InvoiceDb
     private lateinit var root: LinearLayout
     private var selectedPhoto: String? = null
+    private var pendingPhoto: String? = null
     private var amountInput: EditText? = null
-    private var photoUri: Uri? = null
-    private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) photoUri?.let { scan(it) } }
-    private val gallery = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) {
-        try { val file = newPhoto(); contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }; selectedPhoto = file.absolutePath; scan(Uri.fromFile(file)) }
-        catch (_: Exception) { toast("Bild konnte nicht geladen werden") }
-    } }
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); db = InvoiceDb(this); overview() }
-    private fun text(s: String, size: Float = 16f) = TextView(this).apply { text = s; textSize = size; setPadding(0, 8, 0, 8) }
-    private fun button(s: String, action: () -> Unit) = Button(this).apply { text = s; setOnClickListener { action() } }
-    private fun field(hint: String, value: String = "") = EditText(this).apply { this.hint = hint; setText(value); setSingleLine() }
-    private fun screen(title: String) {
-        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 48) }
-        val scroll = ScrollView(this).apply { addView(root) }
-        setContentView(scroll)
-        root.addView(text(title, 28f))
+    private var scanLabel: TextView? = null
+    private var photoPreview: ImageView? = null
+
+    private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val path = pendingPhoto
+        pendingPhoto = null
+        if (taken && path != null && File(path).length() > 0) {
+            selectedPhoto = path
+            presentPhoto(path)
+            scan(Uri.fromFile(File(path)))
+        } else {
+            path?.let { File(it).delete() }
+            scanLabel?.text = "Aufnahme abgebrochen. Du kannst es erneut versuchen."
+        }
     }
+    private val gallery = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            var target: File? = null
+            try {
+                target = newPhoto()
+                val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("Kein Bildzugriff")
+                input.use { stream -> target.outputStream().use { output -> stream.copyTo(output) } }
+                if (target.length() == 0L) throw IllegalStateException("Bild ist leer")
+                selectedPhoto = target.absolutePath
+                presentPhoto(target.absolutePath)
+                scan(Uri.fromFile(target))
+            } catch (_: Exception) {
+                target?.delete()
+                scanLabel?.text = "Bild konnte nicht geöffnet werden. Bitte erneut versuchen."
+                toast("Das ausgewählte Bild konnte nicht geladen werden.")
+            }
+        }
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        db = InvoiceDb(this)
+        window.statusBarColor = Brand.background
+        window.navigationBarColor = Brand.background
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        overview()
+    }
+    private fun px(value: Int) = Brand.dp(this, value)
+    private fun gap(value: Int) = Brand.gap(this, value)
+    private fun txt(s: String, size: Float = 15f, color: Int = Brand.ink, bold: Boolean = false) = Brand.text(this, s, size, color, bold)
+    private fun btn(s: String, primary: Boolean = true, action: () -> Unit) = Brand.button(this, s, primary, action)
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
     private fun newPhoto(): File = File(filesDir, "photos/${UUID.randomUUID()}.jpg").apply { parentFile?.mkdirs() }
+
+    private fun screen(title: String, subline: String) {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Brand.background)
+            fillViewport = true
+            clipToPadding = false
+        }
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(20), px(26), px(20), px(48))
+        }
+        scroll.addView(root)
+        setContentView(scroll)
+        root.addView(txt("WA—CI   /   ARZTKOSTEN", 11f, Brand.teal, true))
+        root.addView(gap(12))
+        root.addView(txt(title, 30f, Brand.navy, true))
+        root.addView(gap(4))
+        root.addView(txt(subline, 14f, Brand.muted))
+        root.addView(gap(22))
+    }
+    private fun addCard(card: LinearLayout, space: Int = 14) {
+        root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(space) })
+    }
+    private fun cardTitle(s: String, c: LinearLayout) {
+        c.addView(txt(s, 18f, Brand.navy, true))
+        c.addView(gap(10))
+    }
+    private fun infoRow(card: LinearLayout, label: String, value: String, accent: Int = Brand.ink) {
+        val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val name = txt(label, 14f, Brand.muted)
+        line.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+        line.addView(txt(value, 15f, accent, true))
+        card.addView(line)
+        card.addView(gap(12))
+    }
+    private fun input(hint: String, value: String = "", numeric: Boolean = false): EditText =
+        EditText(this).apply {
+            this.hint = hint
+            setText(value)
+            setSingleLine(true)
+            textSize = 16f
+            setTextColor(Brand.ink)
+            setHintTextColor(Brand.muted)
+            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setPadding(px(16), px(12), px(16), px(12))
+            background = Brand.shape(Brand.white, px(13).toFloat(), Brand.border)
+            minHeight = px(52)
+        }
+    private fun field(container: LinearLayout, label: String, hint: String, value: String = "", numeric: Boolean = false): EditText {
+        container.addView(txt(label, 13f, Brand.navy, true))
+        container.addView(gap(7))
+        val view = input(hint, value, numeric)
+        container.addView(view, LinearLayout.LayoutParams(-1, -2))
+        container.addView(gap(14))
+        return view
+    }
+    private fun thumbnail(path: String): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 1200 || bounds.outHeight / sample > 1200) sample *= 2
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) })
+    }
+    private fun presentPhoto(path: String) {
+        try {
+            photoPreview?.apply {
+                setImageBitmap(thumbnail(path))
+                visibility = View.VISIBLE
+            }
+            scanLabel?.text = "Foto gespeichert · Betrag wird offline erkannt …"
+        } catch (_: Exception) {
+            scanLabel?.text = "Vorschau nicht verfügbar. Betrag kann manuell eingegeben werden."
+        }
+    }
     private fun scan(uri: Uri) {
         try {
             val image = InputImage.fromFilePath(this, uri)
-            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
-                .addOnSuccessListener { result -> val found = detectAmount(result.text); if (found != null) amountInput?.setText(String.format(Locale.GERMANY, "%.2f", found / 100.0)) else toast("Kein Betrag erkannt – bitte manuell eingeben") }
-                .addOnFailureListener { toast("OCR fehlgeschlagen – Betrag manuell eingeben") }
-        } catch (_: Exception) { toast("Bild konnte nicht erkannt werden") }
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(image)
+                .addOnSuccessListener { result ->
+                    val found = detectAmount(result.text)
+                    if (found != null) {
+                        amountInput?.setText(String.format(Locale.GERMANY, "%.2f", found / 100.0))
+                        scanLabel?.text = "✓ Betrag lokal erkannt. Bitte vor dem Speichern prüfen."
+                    } else {
+                        scanLabel?.text = "Kein Betrag erkannt. Bitte manuell eingeben."
+                    }
+                }
+                .addOnFailureListener {
+                    scanLabel?.text = "Erkennung fehlgeschlagen. Bitte Betrag manuell eingeben."
+                }
+                .addOnCompleteListener { recognizer.close() }
+        } catch (_: Exception) {
+            scanLabel?.text = "Foto konnte nicht gelesen werden. Bitte Betrag manuell eingeben."
+        }
+    }
+    private fun startCamera() {
+        try {
+            val file = newPhoto()
+            pendingPhoto = file.absolutePath
+            val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+            camera.launch(uri)
+        } catch (_: Exception) {
+            pendingPhoto?.let { File(it).delete() }
+            pendingPhoto = null
+            scanLabel?.text = "Kamera nicht verfügbar. Bitte Bild aus Galerie wählen."
+            toast("Die Systemkamera konnte nicht geöffnet werden.")
+        }
+    }
+    private fun startGallery() {
+        try { gallery.launch("image/*") }
+        catch (_: Exception) { scanLabel?.text = "Galerie nicht verfügbar"; toast("Die Bilderauswahl konnte nicht geöffnet werden.") }
     }
     private fun overview() {
-        screen("Arztkosten · PKV & Beihilfe")
+        screen("Deine Erstattungen", "Alle Rechnungen. Ein klarer Überblick.")
         val items = db.all()
-        root.addView(text("Rechnungsvolumen: ${money(items.sumOf { it.cents })}", 19f))
-        root.addView(text("Bereits erstattet: ${money(items.sumOf { it.bhReceived + it.pkvReceived })}"))
-        root.addView(text("Beihilfe offen: ${money(items.sumOf { it.bhOpen })}"))
-        root.addView(text("PKV offen: ${money(items.sumOf { it.pkvOpen })}"))
-        root.addView(button("+ Rechnung erfassen") { create() })
-        items.forEach { inv ->
-            root.addView(button("${inv.title} · ${money(inv.cents)}\n${inv.date} · Offen ${money(inv.bhOpen + inv.pkvOpen)}") { detail(inv) })
+        val paid = items.sumOf { it.bhReceived + it.pkvReceived }
+        val openBh = items.sumOf { it.bhOpen }
+        val openPkv = items.sumOf { it.pkvOpen }
+        val hero = Brand.card(this, Brand.navy)
+        hero.addView(txt("NOCH OFFEN", 12f, 0xFF9FB4CC.toInt(), true))
+        hero.addView(gap(8))
+        hero.addView(txt(money(openBh + openPkv), 36f, Brand.white, true))
+        hero.addView(gap(12))
+        hero.addView(txt("Aus ${items.size} erfassten Rechnungen", 13f, 0xFFBED2E2.toInt()))
+        hero.addView(gap(14))
+        val line = View(this).apply { setBackgroundColor(0xFF364D65.toInt()) }
+        hero.addView(line, LinearLayout.LayoutParams(-1, px(1)))
+        hero.addView(gap(13))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(txt("✓ Erstattet", 13f, 0xFFB5EEE6.toInt(), true), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(txt(money(paid), 17f, Brand.white, true))
+        hero.addView(row)
+        addCard(hero)
+        val split = Brand.card(this)
+        cardTitle("Erstattungen nach Träger", split)
+        infoRow(split, "Beihilfe · noch offen", money(openBh), Brand.orange)
+        infoRow(split, "PKV · noch offen", money(openPkv), Brand.orange)
+        infoRow(split, "Rechnungsvolumen", money(items.sumOf { it.cents }))
+        addCard(split)
+        root.addView(btn("＋  Neue Rechnung erfassen") { create() })
+        root.addView(gap(24))
+        root.addView(txt("DEINE RECHNUNGEN", 12f, Brand.muted, true))
+        root.addView(gap(12))
+        if (items.isEmpty()) {
+            val empty = Brand.card(this)
+            empty.addView(txt("Noch keine Rechnungen vorhanden", 17f, Brand.navy, true))
+            empty.addView(gap(8))
+            empty.addView(txt("Fotografiere deine erste Rechnung oder wähle ein Bild aus der Galerie.", 14f, Brand.muted))
+            addCard(empty)
         }
+        items.forEach { inv ->
+            val card = Brand.card(this)
+            val heading = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            heading.addView(txt(inv.title, 16f, Brand.navy, true), LinearLayout.LayoutParams(0, -2, 1f))
+            heading.addView(txt(money(inv.cents), 17f, Brand.navy, true))
+            card.addView(heading)
+            card.addView(gap(8))
+            card.addView(txt("Eingereicht ${inv.date}   ·   Beihilfe ${inv.percent.toInt()} %", 12f, Brand.muted))
+            card.addView(gap(12))
+            val remaining = inv.bhOpen + inv.pkvOpen
+            val statusColor = if (remaining == 0) Brand.teal else Brand.orange
+            card.addView(txt(if (remaining == 0) "✓ Vollständig erstattet" else "Noch offen: ${money(remaining)}", 13f, statusColor, true))
+            card.addView(gap(12))
+            card.addView(btn("Rechnung öffnen", false) { detail(inv) })
+            addCard(card)
+        }
+        root.addView(gap(14))
+        root.addView(txt("Privat & lokal: Keine Cloud-Übertragung von Rechnungsbildern.", 12f, Brand.muted))
     }
     private fun create() {
         selectedPhoto = null
-        screen("Neue Rechnung")
-        root.addView(button("Foto aufnehmen") {
-            val file = newPhoto(); selectedPhoto = file.absolutePath
-            photoUri = FileProvider.getUriForFile(this, "$packageName.files", file)
-            photoUri?.let { camera.launch(it) }
-        })
-        root.addView(button("Foto auswählen") { gallery.launch("image/*") })
-        root.addView(text("Erkannten Rechnungsbetrag bitte prüfen."))
-        val title = field("Bezeichnung (optional)"); root.addView(title)
-        val amount = field("Rechnungsbetrag (€)"); amountInput = amount; root.addView(amount)
-        val percent = field("Beihilfeanteil (%)", "50"); root.addView(percent)
-        var date = LocalDate.now()
-        lateinit var dateButton: Button
-        dateButton = button("Einreichdatum: $date") {
-            DatePickerDialog(this, { _, year, month, day -> date = LocalDate.of(year, month + 1, day); dateButton.text = "Einreichdatum: $date" }, date.year, date.monthValue - 1, date.dayOfMonth).show()
+        pendingPhoto = null
+        screen("Neue Rechnung", "Foto erfassen und Beträge aufteilen.")
+        val photoCard = Brand.card(this)
+        cardTitle("01   Rechnungsfoto", photoCard)
+        photoCard.addView(txt("Die Texterkennung läuft auf deinem Gerät – ohne Cloud-KI.", 13f, Brand.muted))
+        photoCard.addView(gap(14))
+        photoCard.addView(btn("◉  Foto aufnehmen") { startCamera() })
+        photoCard.addView(gap(8))
+        photoCard.addView(btn("▧  Bild aus Galerie wählen", false) { startGallery() })
+        photoCard.addView(gap(12))
+        val preview = ImageView(this).apply {
+            adjustViewBounds = true
+            maxHeight = px(210)
+            visibility = View.GONE
         }
-        root.addView(dateButton)
-        root.addView(button("Rechnung speichern") {
+        photoPreview = preview
+        photoCard.addView(preview, LinearLayout.LayoutParams(-1, -2))
+        val scanStatus = txt("Du kannst den Betrag auch ohne Foto eintragen.", 12f, Brand.muted)
+        scanLabel = scanStatus
+        photoCard.addView(gap(12))
+        photoCard.addView(scanStatus)
+        addCard(photoCard)
+        val details = Brand.card(this)
+        cardTitle("02   Rechnungsdaten", details)
+        val title = field(details, "Bezeichnung", "z. B. Zahnarztpraxis")
+        val amount = field(details, "Rechnungsbetrag (€)", "z. B. 125,80", numeric = true)
+        amountInput = amount
+        val percent = field(details, "Beihilfeanteil (%)", "50", "50", numeric = true)
+        val splitText = txt("Beihilfe 0,00 €   ·   PKV 0,00 €", 14f, Brand.teal, true)
+        val previewSplit = {
             val cents = parseCents(amount.text.toString())
             val share = percent.text.toString().replace(',', '.').toDoubleOrNull()
-            if (cents == null || cents <= 0 || share == null || !share.isFinite() || share !in 0.0..100.0) { toast("Bitte gültigen Betrag und Prozentwert eingeben"); return@button }
-            db.add(title.text.toString().ifBlank { "Arztrechnung" }, cents, share, date.toString(), selectedPhoto)
-            overview()
+            splitText.text = if (cents != null && share != null && share.isFinite() && share in 0.0..100.0) {
+                val bh = (cents * share / 100.0).roundToInt()
+                "Beihilfe ${money(bh)}   ·   PKV ${money(cents - bh)}"
+            } else "Bitte Betrag und Anteil prüfen"
+        }
+        val watcher = object: TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { previewSplit() }
+            override fun afterTextChanged(s: Editable?) {}
+        }
+        amount.addTextChangedListener(watcher)
+        percent.addTextChangedListener(watcher)
+        details.addView(splitText)
+        details.addView(gap(16))
+        var date = LocalDate.now()
+        details.addView(txt("Einreichdatum", 13f, Brand.navy, true))
+        details.addView(gap(8))
+        lateinit var dateButton: TextView
+        dateButton = btn("◷  $date", false) {
+            DatePickerDialog(this, { _, year, month, day ->
+                date = LocalDate.of(year, month + 1, day)
+                dateButton.text = "◷  $date"
+            }, date.year, date.monthValue - 1, date.dayOfMonth).show()
+        }
+        details.addView(dateButton)
+        addCard(details)
+        root.addView(btn("Rechnung speichern") {
+            val cents = parseCents(amount.text.toString())
+            val share = percent.text.toString().replace(',', '.').toDoubleOrNull()
+            if (cents == null || cents <= 0 || share == null || !share.isFinite() || share !in 0.0..100.0) {
+                toast("Bitte gültigen Betrag und Beihilfeanteil eingeben.")
+                return@btn
+            }
+            try {
+                db.add(title.text.toString().trim().ifEmpty { "Arztrechnung" }, cents, share, date.toString(), selectedPhoto)
+                overview()
+            } catch (_: Exception) { toast("Rechnung konnte nicht gespeichert werden.") }
         })
-        root.addView(button("Abbrechen") { overview() })
+        root.addView(gap(8))
+        root.addView(btn("Abbrechen", false) { overview() })
     }
     private fun detail(inv: Invoice) {
-        screen(inv.title)
-        root.addView(text("Rechnung: ${money(inv.cents)} · ${inv.date} · Beihilfe ${inv.percent}%"))
+        screen(inv.title, "Eingereicht am ${inv.date}")
+        val summary = Brand.card(this, Brand.navy)
+        summary.addView(txt("RECHNUNGSBETRAG", 12f, 0xFFBED2E2.toInt(), true))
+        summary.addView(gap(8))
+        summary.addView(txt(money(inv.cents), 32f, Brand.white, true))
+        summary.addView(gap(6))
+        summary.addView(txt("Beihilfeanteil: ${inv.percent} %", 13f, 0xFFBED2E2.toInt()))
+        addCard(summary)
         inv.photo?.let { path ->
-            BitmapFactory.decodeFile(path)?.let { bitmap -> root.addView(ImageView(this).apply { setImageBitmap(bitmap); adjustViewBounds = true; maxHeight = 500 }) }
+            try {
+                thumbnail(path)?.let { bitmap ->
+                    val imageCard = Brand.card(this)
+                    imageCard.addView(txt("Rechnungsfoto", 15f, Brand.navy, true))
+                    imageCard.addView(gap(10))
+                    imageCard.addView(ImageView(this).apply {
+                        setImageBitmap(bitmap)
+                        adjustViewBounds = true
+                        maxHeight = px(350)
+                    })
+                    addCard(imageCard)
+                }
+            } catch (_: Exception) {}
         }
-        fun payer(name: String, claim: Int, received: Int, column: String) {
-            root.addView(text("$name · Anspruch ${money(claim)} · erhalten ${money(received)} · offen ${money((claim-received).coerceAtLeast(0))}"))
-            val amount = field("Neue Zahlung (€)"); root.addView(amount)
-            root.addView(button("$name-Zahlung buchen") {
-                val cents = parseCents(amount.text.toString())
-                if (cents == null || cents <= 0 || cents > claim - received) { toast("Zahlung muss positiv sein und darf offenen Anspruch nicht überschreiten"); return@button }
-                db.payment(inv.id, column, received + cents)
-                detail(db.all().first { it.id == inv.id })
-            })
-            if (received > 0) root.addView(button("$name-Zahlungen zurücksetzen") { db.payment(inv.id, column, 0); detail(db.all().first { it.id == inv.id }) })
+        fun paymentCard(name: String, claim: Int, received: Int, column: String) {
+            val card = Brand.card(this)
+            cardTitle(name, card)
+            infoRow(card, "Berechneter Anspruch", money(claim))
+            infoRow(card, "Bereits erhalten", money(received), Brand.teal)
+            infoRow(card, "Noch offen", money((claim-received).coerceAtLeast(0)), Brand.orange)
+            if (received < claim) {
+                val payment = field(card, "Erhaltene Teilzahlung (€)", "z. B. 50,00", numeric = true)
+                card.addView(btn("Zahlung hinzufügen") {
+                    val cents = parseCents(payment.text.toString())
+                    if (cents == null || cents <= 0 || cents > claim - received) {
+                        toast("Der Betrag muss positiv sein und darf den offenen Anspruch nicht überschreiten.")
+                        return@btn
+                    }
+                    try {
+                        db.payment(inv.id, column, received + cents)
+                        detail(db.all().first { it.id == inv.id })
+                    } catch (_: Exception) { toast("Zahlung konnte nicht gespeichert werden.") }
+                })
+            }
+            if (received > 0) {
+                card.addView(gap(10))
+                card.addView(btn("Erstattungsbetrag korrigieren", false) {
+                    val edit = input("Bereits erhalten (€)", String.format(Locale.GERMANY, "%.2f", received / 100.0), numeric = true)
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Erstattung $name korrigieren")
+                        .setView(edit)
+                        .setNegativeButton("Abbrechen", null)
+                        .setPositiveButton("Speichern") { _, _ ->
+                            val value = parseCents(edit.text.toString())
+                            if (value == null || value > claim) toast("Ungültiger Betrag")
+                            else try { db.payment(inv.id, column, value); detail(db.all().first { it.id == inv.id }) }
+                            catch (_: Exception) { toast("Korrektur fehlgeschlagen") }
+                        }.show()
+                })
+            }
+            addCard(card)
         }
-        payer("Beihilfe", inv.bhClaim, inv.bhReceived, "bhReceived")
-        payer("PKV", inv.pkvClaim, inv.pkvReceived, "pkvReceived")
-        root.addView(button("Rechnung löschen") {
-            android.app.AlertDialog.Builder(this).setTitle("Rechnung löschen?").setNegativeButton("Abbrechen", null).setPositiveButton("Löschen") { _, _ -> db.delete(inv.id); inv.photo?.let { File(it).delete() }; overview() }.show()
+        paymentCard("Beihilfe", inv.bhClaim, inv.bhReceived, "bhReceived")
+        paymentCard("Private Krankenversicherung", inv.pkvClaim, inv.pkvReceived, "pkvReceived")
+        root.addView(btn("← Zur Übersicht", false) { overview() })
+        root.addView(gap(10))
+        root.addView(btn("Rechnung löschen", false) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Rechnung löschen?")
+                .setMessage("Der Eintrag und das gespeicherte Foto werden unwiderruflich gelöscht.")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Löschen") { _, _ ->
+                    try {
+                        db.delete(inv.id)
+                        inv.photo?.let { File(it).delete() }
+                        overview()
+                    } catch (_: Exception) { toast("Rechnung konnte nicht gelöscht werden.") }
+                }.show()
         })
-        root.addView(button("Zurück") { overview() })
     }
 }

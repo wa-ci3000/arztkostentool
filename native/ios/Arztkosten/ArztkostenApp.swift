@@ -1,0 +1,380 @@
+import SwiftUI
+import Vision
+import PhotosUI
+import UIKit
+
+private enum BrandStyle {
+    static let navy = Color(red: 17/255, green: 31/255, blue: 55/255)
+    static let teal = Color(red: 16/255, green: 164/255, blue: 160/255)
+    static let subtle = Color(red: 103/255, green: 120/255, blue: 141/255)
+    static let paper = Color(red: 246/255, green: 248/255, blue: 251/255)
+    static let border = Color(red: 225/255, green: 233/255, blue: 241/255)
+    static let orange = Color(red: 194/255, green: 111/255, blue: 53/255)
+}
+
+private struct WABox<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    var body: some View {
+        content
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(BrandStyle.border, lineWidth: 1))
+    }
+}
+
+struct Invoice: Codable, Identifiable {
+    var id = UUID()
+    var title: String
+    var cents: Int
+    var beihilfePercent: Double
+    var submittedAt: Date
+    var photoName: String?
+    var beihilfeReceived: Int = 0
+    var pkvReceived: Int = 0
+    var beihilfeClaim: Int { Int((Double(cents) * beihilfePercent / 100).rounded()) }
+    var pkvClaim: Int { cents - beihilfeClaim }
+    var beihilfeOpen: Int { max(0, beihilfeClaim - beihilfeReceived) }
+    var pkvOpen: Int { max(0, pkvClaim - pkvReceived) }
+}
+
+@MainActor final class InvoiceStore: ObservableObject {
+    @Published var invoices: [Invoice] = []
+    private var file: URL { URL.documentsDirectory.appending(path: "invoices.json") }
+    init() { load() }
+    func load() { if let data = try? Data(contentsOf: file), let decoded = try? JSONDecoder().decode([Invoice].self, from: data) { invoices = decoded } }
+    func save() { if let data = try? JSONEncoder().encode(invoices) { try? data.write(to: file, options: .atomic) } }
+    func add(_ invoice: Invoice) { invoices.insert(invoice, at: 0); save() }
+    func remove(at offsets: IndexSet) { for index in offsets { if let photo = invoices[index].photoName { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: photo)) } }; invoices.remove(atOffsets: offsets); save() }
+    func update(_ invoice: Invoice) { if let i = invoices.firstIndex(where: { $0.id == invoice.id }) { invoices[i] = invoice; save() } }
+    func delete(_ invoice: Invoice) {
+        if let photo = invoice.photoName { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: photo)) }
+        invoices.removeAll { $0.id == invoice.id }
+        save()
+    }
+}
+
+func money(_ cents: Int) -> String { (Double(cents) / 100).formatted(.currency(code: "EUR").locale(Locale(identifier: "de_DE"))) }
+func parseCents(_ value: String) -> Int? {
+    let cleaned = value.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "€", with: "")
+    let normalized = cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+    guard let amount = Double(normalized), amount.isFinite, amount >= 0 else { return nil }
+    return Int((amount * 100).rounded())
+}
+func detectedCents(_ text: String) -> Int? {
+    let lines = text.components(separatedBy: .newlines)
+    let regex = try! NSRegularExpression(pattern: #"\b\d{1,3}(?:\.\d{3})*,\d{2}\b|\b\d+,\d{2}\b"#)
+    var candidates: [(Int, Double)] = []
+    for (index, line) in lines.enumerated() {
+        let range = NSRange(line.startIndex..., in: line)
+        let context = lines[max(0,index-1)...min(lines.count-1,index+1)].joined(separator: " ").lowercased()
+        for match in regex.matches(in: line, range: range) {
+            if let r = Range(match.range, in: line), let cents = parseCents(String(line[r])) {
+                let bonus = ["gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag", "summe", "gesamt"].contains(where: context.contains) ? 100000000.0 : 0.0
+                candidates.append((cents, bonus + Double(cents)))
+            }
+        }
+    }
+    return candidates.max(by: { $0.1 < $1.1 })?.0
+}
+
+struct CameraPicker: UIViewControllerRepresentable {
+    var onImage: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+    func makeUIViewController(context: Context) -> UIImagePickerController { let picker = UIImagePickerController(); picker.sourceType = .camera; picker.delegate = context.coordinator; return picker }
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let parent: CameraPicker
+        init(parent: CameraPicker) { self.parent = parent }
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) { if let image = info[.originalImage] as? UIImage { parent.onImage(image) }; parent.dismiss() }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+struct NewInvoiceView: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var store: InvoiceStore
+    @State private var title = ""
+    @State private var amount = ""
+    @State private var percent = "50"
+    @State private var date = Date()
+    @State private var photo: UIImage?
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var showCamera = false
+    @State private var warning: String?
+    private var cents: Int? { parseCents(amount) }
+    private var share: Double? { Double(percent.replacingOccurrences(of: ",", with: ".")) }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("01  ·  Rechnungsfoto") {
+                    HStack {
+                        Button("Kamera") { showCamera = true }.disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
+                        Spacer()
+                        PhotosPicker("Fotomediathek", selection: $selectedPhoto, matching: .images)
+                    }
+                    if let photo { Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 180) }
+                    Label("Lokale Texterkennung ohne Cloud-KI · Betrag bitte prüfen", systemImage: "lock.shield").font(.caption).foregroundStyle(BrandStyle.subtle)
+                }
+                Section("02  ·  Rechnungsdaten") {
+                    TextField("Bezeichnung", text: $title)
+                    TextField("Rechnungsbetrag (€)", text: $amount).keyboardType(.decimalPad)
+                    TextField("Beihilfeanteil (%)", text: $percent).keyboardType(.decimalPad)
+                    DatePicker("Einreichdatum", selection: $date, displayedComponents: .date)
+                    if let cents, let share, (0...100).contains(share) {
+                        let bh = Int((Double(cents) * share / 100).rounded())
+                        Text("Beihilfe: \(money(bh)) · PKV: \(money(cents - bh))")
+                    }
+                }
+                if let warning { Text(warning).foregroundStyle(.red) }
+            }
+            .navigationTitle("Neue Rechnung")
+            .scrollContentBackground(.hidden)
+            .background(BrandStyle.paper)
+            .tint(BrandStyle.teal)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Speichern") { save() } }
+            }
+            .sheet(isPresented: $showCamera) { CameraPicker { image in photo = image; recognize(image) } }
+            .onChange(of: selectedPhoto) { _, selection in
+                Task { if let data = try? await selection?.loadTransferable(type: Data.self), let image = UIImage(data: data) { photo = image; recognize(image) } }
+            }
+        }
+    }
+    private func recognize(_ image: UIImage) {
+        guard let cgImage = image.cgImage else { return }
+        Task.detached {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["de-DE", "en-US"]
+            try? VNImageRequestHandler(cgImage: cgImage).perform([request])
+            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+            let found = detectedCents(text)
+            await MainActor.run { if let found { amount = String(format: "%.2f", Double(found)/100).replacingOccurrences(of: ".", with: ",") } else { warning = "Kein Betrag erkannt. Bitte manuell eingeben." } }
+        }
+    }
+    private func save() {
+        guard let cents, cents > 0, let share, share.isFinite, (0...100).contains(share) else { warning = "Bitte gültigen Betrag und Prozentwert eingeben."; return }
+        var photoName: String?
+        if let data = photo?.jpegData(compressionQuality: 0.85) {
+            let name = UUID().uuidString + ".jpg"
+            do { try data.write(to: URL.documentsDirectory.appending(path: name), options: .atomic); photoName = name }
+            catch { warning = "Foto konnte nicht gespeichert werden."; return }
+        }
+        store.add(Invoice(title: title.isEmpty ? "Arztrechnung" : title, cents: cents, beihilfePercent: share, submittedAt: date, photoName: photoName))
+        dismiss()
+    }
+}
+
+struct PaymentRow: View {
+    let name: String
+    let claim: Int
+    @Binding var received: Int
+    @State private var input = ""
+    @State private var error = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack { Text(name).bold(); Spacer(); Text("Anspruch \(money(claim))") }
+            HStack { Text("Erhalten \(money(received))"); Spacer(); Text("Offen \(money(max(0, claim - received)))").foregroundStyle(.orange) }
+            HStack {
+                TextField("Zahlung in €", text: $input).keyboardType(.decimalPad)
+                Button("Zahlung buchen") {
+                    if let cents = parseCents(input), cents > 0, received + cents <= claim { received += cents; input = ""; error = false }
+                    else { error = true }
+                }.buttonStyle(.borderedProminent)
+            }
+            if error { Text("Betrag muss positiv sein und darf den offenen Anspruch nicht übersteigen.").font(.caption).foregroundStyle(.red) }
+            if received > 0 { Button("Zahlungen zurücksetzen", role: .destructive) { received = 0 }.font(.caption) }
+        }
+    }
+}
+
+struct InvoiceDetailView: View {
+    @EnvironmentObject var store: InvoiceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
+    @State var invoice: Invoice
+    var body: some View {
+        Form {
+            Section("Rechnung") {
+                LabeledContent("Betrag", value: money(invoice.cents))
+                LabeledContent("Einreichdatum", value: invoice.submittedAt.formatted(date: .numeric, time: .omitted))
+                LabeledContent("Beihilfeanteil", value: "\(invoice.beihilfePercent.formatted()) %")
+                if let photoName = invoice.photoName, let image = UIImage(contentsOfFile: URL.documentsDirectory.appending(path: photoName).path) { Image(uiImage: image).resizable().scaledToFit() }
+            }
+            Section("Beihilfe") { PaymentRow(name: "Beihilfe", claim: invoice.beihilfeClaim, received: $invoice.beihilfeReceived) }
+            Section("PKV") { PaymentRow(name: "PKV", claim: invoice.pkvClaim, received: $invoice.pkvReceived) }
+            Section {
+                Button("Rechnung dauerhaft löschen", role: .destructive) { confirmingDelete = true }
+            }
+        }
+        .confirmationDialog("Rechnung unwiderruflich löschen?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) { store.delete(invoice); dismiss() }
+        }
+        .navigationTitle(invoice.title)
+        .scrollContentBackground(.hidden)
+        .background(BrandStyle.paper)
+        .tint(BrandStyle.teal)
+        .onChange(of: invoice.beihilfeReceived) { _, _ in store.update(invoice) }
+        .onChange(of: invoice.pkvReceived) { _, _ in store.update(invoice) }
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var store = InvoiceStore()
+    @State private var showNew = false
+    private var paid: Int { store.invoices.reduce(0) { $0 + $1.beihilfeReceived + $1.pkvReceived } }
+    private var beihilfeOpen: Int { store.invoices.reduce(0) { $0 + $1.beihilfeOpen } }
+    private var pkvOpen: Int { store.invoices.reduce(0) { $0 + $1.pkvOpen } }
+    private var invoiceTotal: Int { store.invoices.reduce(0) { $0 + $1.cents } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("WA—CI  /  ARZTKOSTEN")
+                        .font(.caption2.weight(.bold))
+                        .tracking(1.8)
+                        .foregroundStyle(BrandStyle.teal)
+                    Text("Deine Erstattungen")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .foregroundStyle(BrandStyle.navy)
+                    Text("Alle Rechnungen. Ein klarer Überblick.")
+                        .font(.subheadline)
+                        .foregroundStyle(BrandStyle.subtle)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("NOCH OFFEN")
+                            .font(.caption.weight(.semibold))
+                            .tracking(1.5)
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text(money(beihilfeOpen + pkvOpen))
+                            .font(.system(size: 37, weight: .bold, design: .rounded))
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(.white)
+                        Text("Aus \(store.invoices.count) erfassten Rechnungen")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.75))
+                        Rectangle().frame(height: 1).foregroundStyle(.white.opacity(0.2))
+                        HStack {
+                            Label("Erstattet", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(Color(red: 0.7, green: 0.96, blue: 0.9))
+                            Spacer()
+                            Text(money(paid)).fontWeight(.bold).foregroundStyle(.white)
+                        }
+                        .font(.subheadline)
+                    }
+                    .padding(22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(BrandStyle.navy, in: RoundedRectangle(cornerRadius: 22))
+
+                    WABox {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Erstattungen nach Träger")
+                                .font(.headline)
+                                .foregroundStyle(BrandStyle.navy)
+                            HStack {
+                                Text("Beihilfe offen").foregroundStyle(BrandStyle.subtle)
+                                Spacer()
+                                Text(money(beihilfeOpen)).bold().foregroundStyle(BrandStyle.orange)
+                            }
+                            HStack {
+                                Text("PKV offen").foregroundStyle(BrandStyle.subtle)
+                                Spacer()
+                                Text(money(pkvOpen)).bold().foregroundStyle(BrandStyle.orange)
+                            }
+                            Divider()
+                            HStack {
+                                Text("Rechnungsvolumen").foregroundStyle(BrandStyle.subtle)
+                                Spacer()
+                                Text(money(invoiceTotal)).bold().foregroundStyle(BrandStyle.navy)
+                            }
+                        }
+                        .font(.subheadline)
+                    }
+
+                    Button { showNew = true } label: {
+                        Label("Neue Rechnung erfassen", systemImage: "plus.circle.fill")
+                            .frame(maxWidth: .infinity)
+                            .padding(17)
+                            .font(.headline)
+                    }
+                    .buttonStyle(.plain)
+                    .background(BrandStyle.navy, in: RoundedRectangle(cornerRadius: 15))
+                    .foregroundStyle(.white)
+
+                    Text("DEINE RECHNUNGEN")
+                        .font(.caption.weight(.bold))
+                        .tracking(1.3)
+                        .foregroundStyle(BrandStyle.subtle)
+                        .padding(.top, 12)
+
+                    if store.invoices.isEmpty {
+                        WABox {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("Noch keine Rechnungen", systemImage: "doc.text.viewfinder")
+                                    .font(.headline)
+                                    .foregroundStyle(BrandStyle.navy)
+                                Text("Fotografiere deine erste Rechnung oder wähle ein Bild aus der Galerie.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(BrandStyle.subtle)
+                            }
+                        }
+                    }
+                    ForEach(store.invoices) { invoice in
+                        NavigationLink {
+                            InvoiceDetailView(invoice: invoice)
+                        } label: {
+                            WABox {
+                                VStack(alignment: .leading, spacing: 9) {
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(invoice.title)
+                                            .font(.headline)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(money(invoice.cents)).font(.headline)
+                                    }
+                                    .foregroundStyle(BrandStyle.navy)
+                                    Text("Eingereicht \(invoice.submittedAt.formatted(date: .numeric, time: .omitted))  ·  Beihilfe \(invoice.beihilfePercent.formatted()) %")
+                                        .font(.caption)
+                                        .foregroundStyle(BrandStyle.subtle)
+                                    let remaining = invoice.beihilfeOpen + invoice.pkvOpen
+                                    Label(remaining == 0 ? "Vollständig erstattet" : "Noch offen: \(money(remaining))",
+                                          systemImage: remaining == 0 ? "checkmark.circle.fill" : "clock")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(remaining == 0 ? BrandStyle.teal : BrandStyle.orange)
+                                    HStack {
+                                        Spacer()
+                                        Text("Details öffnen")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(BrandStyle.teal)
+                                        Image(systemName: "chevron.right")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(BrandStyle.teal)
+                                    }
+                                    .padding(.top, 4)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text("Privat und lokal – keine Cloud-Übertragung der Rechnungen.")
+                        .font(.caption)
+                        .foregroundStyle(BrandStyle.subtle)
+                        .padding(.top, 6)
+                }
+                .padding(20)
+            }
+            .background(BrandStyle.paper)
+            .toolbar(.hidden, for: .navigationBar)
+            .tint(BrandStyle.teal)
+            .sheet(isPresented: $showNew) { NewInvoiceView().environmentObject(store) }
+        }
+        .environmentObject(store)
+    }
+}
+
+@main struct ArztkostenApp: App { var body: some Scene { WindowGroup { ContentView() } } }

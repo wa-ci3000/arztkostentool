@@ -13,6 +13,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.Gravity
+import android.view.WindowInsets
+import android.os.Build
 import android.text.InputType
 import android.net.Uri
 import android.os.Bundle
@@ -62,6 +64,7 @@ fun detectAmount(text: String): Int? {
 class MainActivity: ComponentActivity() {
     private lateinit var db: InvoiceDb
     private lateinit var root: LinearLayout
+    private var currentScreen: () -> Unit = { overview() }
     private var selectedPhoto: String? = null
     private var pendingPhoto: String? = null
     private var amountInput: EditText? = null
@@ -101,10 +104,21 @@ class MainActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = InvoiceDb(this)
+        Brand.darkMode = getSharedPreferences("wa_ci_ui", MODE_PRIVATE).getBoolean("darkMode", false)
+        applySystemBars()
+        overview()
+    }
+    private fun applySystemBars() {
         window.statusBarColor = Brand.background
         window.navigationBarColor = Brand.background
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        overview()
+        window.decorView.systemUiVisibility =
+            if (Brand.darkMode) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    }
+    private fun toggleAppearance() {
+        Brand.darkMode = !Brand.darkMode
+        getSharedPreferences("wa_ci_ui", MODE_PRIVATE).edit().putBoolean("darkMode", Brand.darkMode).apply()
+        applySystemBars()
+        currentScreen()
     }
     private fun px(value: Int) = Brand.dp(this, value)
     private fun gap(value: Int) = Brand.gap(this, value)
@@ -121,11 +135,25 @@ class MainActivity: ComponentActivity() {
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(20), px(26), px(20), px(48))
+            setPadding(px(20), px(40), px(20), px(48))
         }
         scroll.addView(root)
+        if (Build.VERSION.SDK_INT >= 30) {
+            scroll.setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                view.setPadding(0, bars.top, 0, bars.bottom)
+                insets
+            }
+        }
         setContentView(scroll)
-        root.addView(txt("WA—CI   /   ARZTKOSTEN", 11f, Brand.teal, true))
+        val topline = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topline.addView(txt("WA—CI   /   ARZTKOSTEN", 11f, Brand.teal, true), LinearLayout.LayoutParams(0, -2, 1f))
+        topline.addView(btn(if (Brand.darkMode) "☀  LIGHT" else "☾  DARK", false) { toggleAppearance() },
+            LinearLayout.LayoutParams(px(110), px(44)))
+        root.addView(topline)
         root.addView(gap(12))
         root.addView(txt(title, 30f, Brand.navy, true))
         root.addView(gap(4))
@@ -226,12 +254,13 @@ class MainActivity: ComponentActivity() {
         catch (_: Exception) { scanLabel?.text = "Galerie nicht verfügbar"; toast("Die Bilderauswahl konnte nicht geöffnet werden.") }
     }
     private fun overview() {
+        currentScreen = { overview() }
         screen("Deine Erstattungen", "Alle Rechnungen. Ein klarer Überblick.")
         val items = db.all()
         val paid = items.sumOf { it.bhReceived + it.pkvReceived }
         val openBh = items.sumOf { it.bhOpen }
         val openPkv = items.sumOf { it.pkvOpen }
-        val hero = Brand.card(this, Brand.navy)
+        val hero = Brand.card(this, Brand.hero)
         hero.addView(txt("NOCH OFFEN", 12f, 0xFF9FB4CC.toInt(), true))
         hero.addView(gap(8))
         hero.addView(txt(money(openBh + openPkv), 36f, Brand.white, true))
@@ -283,6 +312,7 @@ class MainActivity: ComponentActivity() {
         root.addView(txt("Privat & lokal: Keine Cloud-Übertragung von Rechnungsbildern.", 12f, Brand.muted))
     }
     private fun create() {
+        currentScreen = { create() }
         selectedPhoto = null
         pendingPhoto = null
         screen("Neue Rechnung", "Foto erfassen und Beträge aufteilen.")
@@ -358,8 +388,9 @@ class MainActivity: ComponentActivity() {
         root.addView(btn("Abbrechen", false) { overview() })
     }
     private fun detail(inv: Invoice) {
+        currentScreen = { detail(db.all().firstOrNull { it.id == inv.id } ?: inv) }
         screen(inv.title, "Eingereicht am ${inv.date}")
-        val summary = Brand.card(this, Brand.navy)
+        val summary = Brand.card(this, Brand.hero)
         summary.addView(txt("RECHNUNGSBETRAG", 12f, 0xFFBED2E2.toInt(), true))
         summary.addView(gap(8))
         summary.addView(txt(money(inv.cents), 32f, Brand.white, true))

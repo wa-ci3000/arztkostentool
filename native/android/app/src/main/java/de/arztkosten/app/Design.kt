@@ -25,6 +25,10 @@ object Brand {
     val surface get() = if (darkMode) Color.rgb(24, 39, 53) else Color.WHITE
     val ink get() = if (darkMode) Color.rgb(224, 237, 249) else Color.rgb(29, 42, 64)
     val muted get() = if (darkMode) Color.rgb(165, 185, 201) else Color.rgb(103, 120, 141)
+    val inputBackground get() = if (darkMode) Color.rgb(10, 30, 44) else Color.WHITE
+    val inputText get() = if (darkMode) Color.rgb(249, 252, 255) else Color.rgb(17, 31, 55)
+    val inputHint get() = if (darkMode) Color.rgb(180, 203, 220) else Color.rgb(88, 109, 128)
+    val inputBorder get() = if (darkMode) Color.rgb(82, 134, 145) else Color.rgb(165, 185, 201)
     val border get() = if (darkMode) Color.rgb(53, 71, 86) else Color.rgb(225, 233, 241)
     fun dp(context: Context, value: Int) = (value * context.resources.displayMetrics.density + 0.5f).toInt()
     fun shape(color: Int, radius: Float = 18f, stroke: Int? = null): GradientDrawable =

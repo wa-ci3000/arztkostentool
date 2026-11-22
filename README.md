@@ -1,32 +1,36 @@
-# Arztkosten – PKV & Beihilfe
+# Arztkosten – native iOS- und Android-App
 
-Mobile App für **Android und iOS** mit Expo / React Native. Rechnungen fotografieren oder aus der Galerie wählen, Betrag per gerätebasierter Texterkennung vorschlagen lassen, Beihilfe/PKV aufteilen und den Erstattungsstatus verfolgen.
+Zwei **getrennte native Apps**, keine gemeinsame Web-/Expo-Hülle:
 
-## Funktionen
-- Foto aufnehmen oder Bild auswählen, lokale OCR (keine Übertragung an einen OCR-Server)
-- Erkannter Betrag **immer manuell prüf- und korrigierbar**
-- Beihilfeanteil einstellbar, Standard **50 %**; PKV erhält den Rest
-- Einreichdatum standardmäßig heute, manuell änderbar (Format YYYY-MM-DD)
-- Beihilfe und PKV unabhängig als erstattet/offen markieren
-- Übersicht: eingereicht, erhalten und offen, jeweils nach Kostenträger
-- Speicherung in lokaler SQLite-Datenbank; Rechnungsfotos im privaten App-Verzeichnis
+- **Android:** `native/android` (Kotlin, SQLite, Google ML Kit Text Recognition v2 **gebündelte On-Device-Bibliothek**)
+- **iOS:** `native/ios/Arztkosten.xcodeproj` (SwiftUI, Apple Vision OCR auf dem Gerät)
 
-## Entwicklung
-Voraussetzung: Node.js LTS, Android Studio bzw. macOS mit Xcode.
+## Funktionsumfang
+- Arztrechnungen erfassen: Systemkamera oder Bildergalerie
+- OCR erkennt Zahlbeträge lokal, Ergebnis bleibt manuell korrigierbar
+- Beihilfe-/PKV-Anteile individuell, Standard 50 % Beihilfe / 50 % PKV
+- Datum der Einreichung standardmäßig heute
+- Teilzahlungen für Beihilfe und PKV getrennt buchen oder korrigieren
+- Übersicht: bisher erhaltene und noch offene Summen sowie Rechnungsdetails
+- Daten und Fotos auf dem Gerät gespeichert. **Kein Online-Einreichen.**
 
-```bash
-npm install
-npx expo install --fix
-npm run android  # Android-Emulator / Gerät
-npm run ios      # nur macOS mit Xcode
-npm run typecheck
-npm test
-```
+## Android-APK
+Die GitHub Action [Android APK](https://github.com/wa-ci3000/arztkostentool/actions/workflows/android-apk.yml) erzeugt eine installierbare Debug-APK als Artefakt. Der Workflow stoppt, wenn die APK Internet- oder CAMERA-Berechtigung fordert. Für die Systemkamera ist kein eigener CAMERA-Zugriff nötig: der externe Kamera-Intent wird mit FileProvider gestartet. Die Fotoauswahl nutzt den Android-Dateiauswahldialog und liest Bilddateien als Stream in den privaten App-Speicher.
 
-**Wichtig:** Die OCR-Bibliothek benötigt nativen Code. Deshalb **nicht Expo Go**, sondern einen Development Build verwenden. Die Paketversionen sind Ausgangswerte und müssen beim Installieren mit der gewählten Expo-SDK-Version abgeglichen werden.
+**Update-Hinweis:** Die Debug-Signatur von GitHub Actions ist nicht für stabile Updates vorgesehen. Bei unterschiedlichen Signaturen lässt sich eine ältere APK nicht direkt aktualisieren. Vor einer Deinstallation unbedingt lokale Daten sichern, da diese dabei gelöscht werden. Für dauerhafte Installation ist ein eigenes stabiles Release-Signing einzurichten.
 
-## Datenschutz und Grenzen
-Gesundheits- und Rechnungsdaten bleiben auf dem Gerät; keine Anmeldung und keine Cloud-Synchronisation. Gerät mit PIN/Biometrie schützen und sichere Geräte-Backups berücksichtigen. Eine zusätzliche Verschlüsselung der lokalen Datenbank ist noch nicht implementiert. OCR kann falsche Beträge erkennen; immer prüfen. Die 50:50-Aufteilung ist eine Planungshilfe und berücksichtigt keine Selbstbehalte, Höchstsätze, Kürzungen oder Teilzahlungen. Das Markieren als „erstattet“ bedeutet in dieser Version vollständige Erstattung des berechneten Anteils. Ein Versand an PKV oder Beihilfe erfolgt **nicht** automatisch: „Einreichdatum“ dokumentiert die externe Einreichung.
+## iOS
+Öffne `native/ios/Arztkosten.xcodeproj` in Xcode (iOS 17+), wähle dein Signing Team und baue die App. Das Xcode-Projekt wird in der Action [iOS Xcode Build Check](https://github.com/wa-ci3000/arztkostentool/actions/workflows/ios-check.yml) für den Simulator ohne Signatur kompiliert.
 
-## Status
-Erste MVP-Implementierung. Vor produktiver Nutzung auf realen Android-/iOS-Geräten bauen, testen und Datenschutz-/Sicherheitsprüfung durchführen.
+## OCR und Datenschutz
+Die OCR verwendet keine öffentliche KI-API, keinen OCR-Webdienst und keine Cloud-Inferenz. Die Android-APK ist über eine CI-Prüfung explizit **ohne INTERNET-Berechtigung** gebaut. Auf iOS nutzt die App den Vision-Framework-Textscanner, ohne Netzwerkaufrufe.
+
+Da Arztbelege Gesundheitsdaten enthalten, sind Geräteverschlüsselung, Bildschirmsperre und sichere Backups wichtig. Eine zusätzlich verschlüsselte App-Datenbank bzw. gesonderte Schlüsselverwaltung ist noch nicht implementiert. Rechnungen werden nicht automatisch bei Beihilfe oder PKV eingereicht.
+
+## Tests
+- Android Gradle Debug Build: erfolgreich, inklusive Berechtigungsprüfung.
+- iOS Simulator Xcode Build: erfolgreich.
+- Kamerafunktionen und Fotogalerie auf **echten Geräten** wurden noch nicht manuell durchgetestet. Der ursprüngliche Android-Berechtigungsfehler wurde behoben; robustere Fehlerbehandlung und eine speicherschonende Bildvorschau sind integriert.
+
+## Design
+Neues UI mit navy/teal-Karten, getrennten Erstattungsmetriken, Dashboard und übersichtlicher Erfassung. Eine exakte Rekonstruktion von wa-ci.de ist ohne verifizierbare visuelle Website-Vorlage noch nicht möglich.

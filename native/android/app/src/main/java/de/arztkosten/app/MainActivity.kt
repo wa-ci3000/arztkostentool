@@ -100,7 +100,7 @@ class MainActivity: ComponentActivity() {
         root.addView(button("Foto aufnehmen") {
             val file = newPhoto(); selectedPhoto = file.absolutePath
             photoUri = FileProvider.getUriForFile(this, "$packageName.files", file)
-            camera.launch(photoUri)
+            photoUri?.let { camera.launch(it) }
         })
         root.addView(button("Foto auswählen") { gallery.launch("image/*") })
         root.addView(text("Erkannten Rechnungsbetrag bitte prüfen."))

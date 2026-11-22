@@ -121,9 +121,9 @@ struct NewInvoiceView: View {
                     Label("Lokale Texterkennung ohne Cloud-KI · Betrag bitte prüfen", systemImage: "lock.shield").font(.caption).foregroundStyle(BrandStyle.subtle)
                 }
                 Section("02  ·  Rechnungsdaten") {
-                    TextField("Bezeichnung", text: $title)
-                    TextField("Rechnungsbetrag (€)", text: $amount).keyboardType(.decimalPad)
-                    TextField("Beihilfeanteil (%)", text: $percent).keyboardType(.decimalPad)
+                    TextField("Bezeichnung", text: $title).foregroundStyle(.primary)
+                    TextField("Rechnungsbetrag (€)", text: $amount).foregroundStyle(.primary).keyboardType(.decimalPad)
+                    TextField("Beihilfeanteil (%)", text: $percent).foregroundStyle(.primary).keyboardType(.decimalPad)
                     DatePicker("Einreichdatum", selection: $date, displayedComponents: .date)
                     if let cents, let share, (0...100).contains(share) {
                         let bh = Int((Double(cents) * share / 100).rounded())
@@ -383,7 +383,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 28)
-                .padding(.top, 44)
+                .padding(.top, 14)
             }
             .background(BrandStyle.paper)
             .toolbar(.hidden, for: .navigationBar)

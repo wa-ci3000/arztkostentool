@@ -13,7 +13,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.Gravity
-import android.view.inputmethod.InputType
+import android.text.InputType
 import android.net.Uri
 import android.os.Bundle
 import android.widget.*
@@ -116,7 +116,7 @@ class MainActivity: ComponentActivity() {
     private fun screen(title: String, subline: String) {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Brand.background)
-            fillViewport = true
+            isFillViewport = true
             clipToPadding = false
         }
         root = LinearLayout(this).apply {

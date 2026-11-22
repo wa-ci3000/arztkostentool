@@ -310,6 +310,8 @@ class MainActivity: ComponentActivity() {
             card.addView(txt(if (remaining == 0) "✓ Vollständig erstattet" else "Noch offen: ${money(remaining)}", 13f, statusColor, true))
             card.addView(gap(12))
             card.addView(btn("Rechnung öffnen", false) { detail(inv) })
+            card.addView(gap(8))
+            card.addView(btn("✕  Rechnung löschen", false) { confirmDelete(inv) })
             addCard(card)
         }
         root.addView(gap(14))
@@ -391,6 +393,19 @@ class MainActivity: ComponentActivity() {
         root.addView(gap(8))
         root.addView(btn("Abbrechen", false) { overview() })
     }
+    private fun confirmDelete(inv: Invoice) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Rechnung löschen?")
+            .setMessage("„${inv.title}“ und das zugehörige Foto werden unwiderruflich gelöscht.")
+            .setNegativeButton("Abbrechen", null)
+            .setPositiveButton("Löschen") { _, _ ->
+                try {
+                    db.delete(inv.id)
+                    inv.photo?.let { File(it).delete() }
+                    overview()
+                } catch (_: Exception) { toast("Rechnung konnte nicht gelöscht werden.") }
+            }.show()
+    }
     private fun detail(inv: Invoice) {
         currentScreen = { detail(db.all().firstOrNull { it.id == inv.id } ?: inv) }
         screen(inv.title, "Eingereicht am ${inv.date}")
@@ -454,22 +469,20 @@ class MainActivity: ComponentActivity() {
             }
             addCard(card)
         }
+        if (inv.bhOpen + inv.pkvOpen > 0) {
+            root.addView(btn("✓  Vollständig erhalten") {
+                try {
+                    db.payment(inv.id, "bhReceived", inv.bhClaim)
+                    db.payment(inv.id, "pkvReceived", inv.pkvClaim)
+                    detail(db.all().first { it.id == inv.id })
+                } catch (_: Exception) { toast("Erstattungen konnten nicht gespeichert werden.") }
+            })
+            root.addView(gap(14))
+        }
         paymentCard("Beihilfe", inv.bhClaim, inv.bhReceived, "bhReceived")
         paymentCard("Private Krankenversicherung", inv.pkvClaim, inv.pkvReceived, "pkvReceived")
         root.addView(btn("← Zur Übersicht", false) { overview() })
         root.addView(gap(10))
-        root.addView(btn("Rechnung löschen", false) {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("Rechnung löschen?")
-                .setMessage("Der Eintrag und das gespeicherte Foto werden unwiderruflich gelöscht.")
-                .setNegativeButton("Abbrechen", null)
-                .setPositiveButton("Löschen") { _, _ ->
-                    try {
-                        db.delete(inv.id)
-                        inv.photo?.let { File(it).delete() }
-                        overview()
-                    } catch (_: Exception) { toast("Rechnung konnte nicht gelöscht werden.") }
-                }.show()
-        })
+        root.addView(btn("Rechnung löschen", false) { confirmDelete(inv) })
     }
 }

@@ -13,7 +13,6 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.Gravity
-import android.view.WindowInsets
 import android.os.Build
 import android.text.InputType
 import android.net.Uri
@@ -22,6 +21,8 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -128,24 +129,27 @@ class MainActivity: ComponentActivity() {
     private fun newPhoto(): File = File(filesDir, "photos/${UUID.randomUUID()}.jpg").apply { parentFile?.mkdirs() }
 
     private fun screen(title: String, subline: String) {
+        // Window insets apply to a non-scrolling parent, so content cannot
+        // slide underneath the status bar while the user edits a bill.
+        val shell = FrameLayout(this).apply { setBackgroundColor(Brand.background) }
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Brand.background)
             isFillViewport = true
             clipToPadding = false
+            setBackgroundColor(Brand.background)
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(20), px(40), px(20), px(48))
+            setPadding(px(20), px(12), px(20), px(48))
         }
         scroll.addView(root)
-        if (Build.VERSION.SDK_INT >= 30) {
-            scroll.setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                view.setPadding(0, bars.top, 0, bars.bottom)
-                insets
-            }
+        shell.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        ViewCompat.setOnApplyWindowInsetsListener(shell) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(0, bars.top, 0, bars.bottom)
+            insets
         }
-        setContentView(scroll)
+        setContentView(shell)
+        ViewCompat.requestApplyInsets(shell)
         val topline = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -181,11 +185,11 @@ class MainActivity: ComponentActivity() {
             setText(value)
             setSingleLine(true)
             textSize = 16f
-            setTextColor(Brand.ink)
-            setHintTextColor(Brand.muted)
+            setTextColor(Brand.inputText)
+            setHintTextColor(Brand.inputHint)
             inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setPadding(px(16), px(12), px(16), px(12))
-            background = Brand.shape(Brand.white, px(13).toFloat(), Brand.border)
+            background = Brand.shape(Brand.inputBackground, px(13).toFloat(), Brand.inputBorder)
             minHeight = px(52)
         }
     private fun field(container: LinearLayout, label: String, hint: String, value: String = "", numeric: Boolean = false): EditText {

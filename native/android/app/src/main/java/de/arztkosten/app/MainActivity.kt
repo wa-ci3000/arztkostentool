@@ -39,6 +39,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.text.NumberFormat
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -59,6 +60,11 @@ class InvoiceDb(context: Context): SQLiteOpenHelper(context, "arztkosten-native.
     fun payment(id: Long, field: String, cents: Int) { require(field == "bhReceived" || field == "pkvReceived"); writableDatabase.update("invoices", ContentValues().apply { put(field, cents) }, "id=?", arrayOf(id.toString())) }
     fun delete(id: Long) { writableDatabase.delete("invoices", "id=?", arrayOf(id.toString())) }
 }
+private val germanDateFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.GERMANY)
+fun germanDate(date: LocalDate): String = date.format(germanDateFormatter)
+fun germanDate(isoDate: String): String = runCatching {
+    germanDate(LocalDate.parse(isoDate))
+}.getOrDefault(isoDate)
 fun money(cents: Int): String = NumberFormat.getCurrencyInstance(Locale.GERMANY).format(cents / 100.0)
 fun parseCents(value: String): Int? {
     val cleaned = value.replace("€", "").replace(" ", "").replace(".", "").replace(",", ".")
@@ -418,7 +424,7 @@ class MainActivity: FragmentActivity() {
             heading.addView(txt(money(inv.cents), 17f, Brand.navy, true))
             card.addView(heading)
             card.addView(gap(8))
-            card.addView(txt("Eingereicht ${inv.date}   ·   Beihilfe ${inv.percent.toInt()} %", 12f, Brand.muted))
+            card.addView(txt("Eingereicht ${germanDate(inv.date)}   ·   Beihilfe ${inv.percent.toInt()} %", 12f, Brand.muted))
             card.addView(gap(12))
             val remaining = inv.bhOpen + inv.pkvOpen
             val statusColor = if (remaining == 0) Brand.teal else Brand.orange
@@ -485,10 +491,10 @@ class MainActivity: FragmentActivity() {
         details.addView(txt("Einreichdatum", 13f, Brand.navy, true))
         details.addView(gap(8))
         lateinit var dateButton: TextView
-        dateButton = btn("◷  $date", false) {
+        dateButton = btn("◷  ${germanDate(date)}", false) {
             DatePickerDialog(this, { _, year, month, day ->
                 date = LocalDate.of(year, month + 1, day)
-                dateButton.text = "◷  $date"
+                dateButton.text = "◷  ${germanDate(date)}"
             }, date.year, date.monthValue - 1, date.dayOfMonth).show()
         }
         details.addView(dateButton)
@@ -523,7 +529,7 @@ class MainActivity: FragmentActivity() {
     }
     private fun detail(inv: Invoice) {
         currentScreen = { detail(db.all().firstOrNull { it.id == inv.id } ?: inv) }
-        screen(inv.title, "Eingereicht am ${inv.date}")
+        screen(inv.title, "Eingereicht am ${germanDate(inv.date)}")
         val summary = Brand.card(this, Brand.hero)
         summary.addView(txt("RECHNUNGSBETRAG", 12f, 0xFFBED2E2.toInt(), true))
         summary.addView(gap(8))

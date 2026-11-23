@@ -58,6 +58,14 @@ struct Invoice: Codable, Identifiable {
     }
 }
 
+private let germanDateFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "de_DE")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.dateFormat = "dd.MM.yyyy"
+    return formatter
+}()
+func germanDate(_ date: Date) -> String { germanDateFormatter.string(from: date) }
 func money(_ cents: Int) -> String { (Double(cents) / 100).formatted(.currency(code: "EUR").locale(Locale(identifier: "de_DE"))) }
 func parseCents(_ value: String) -> Int? {
     let cleaned = value.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "€", with: "")
@@ -126,6 +134,10 @@ struct NewInvoiceView: View {
                     TextField("Rechnungsbetrag (€)", text: $amount).foregroundStyle(.primary).keyboardType(.decimalPad)
                     TextField("Beihilfeanteil (%)", text: $percent).foregroundStyle(.primary).keyboardType(.decimalPad)
                     DatePicker("Einreichdatum", selection: $date, displayedComponents: .date)
+                        .environment(\.locale, Locale(identifier: "de_DE"))
+                    Text("Gewählt: \(germanDate(date))")
+                        .font(.caption)
+                        .foregroundStyle(BrandStyle.subtle)
                     if let cents, let share, (0...100).contains(share) {
                         let bh = Int((Double(cents) * share / 100).rounded())
                         Text("Beihilfe: \(money(bh)) · PKV: \(money(cents - bh))")
@@ -204,7 +216,7 @@ struct InvoiceDetailView: View {
         Form {
             Section("Rechnung") {
                 LabeledContent("Betrag", value: money(invoice.cents))
-                LabeledContent("Einreichdatum", value: invoice.submittedAt.formatted(date: .numeric, time: .omitted))
+                LabeledContent("Einreichdatum", value: germanDate(invoice.submittedAt))
                 LabeledContent("Beihilfeanteil", value: "\(invoice.beihilfePercent.formatted()) %")
                 if let photoName = invoice.photoName, let image = UIImage(contentsOfFile: URL.documentsDirectory.appending(path: photoName).path) { Image(uiImage: image).resizable().scaledToFit() }
             }

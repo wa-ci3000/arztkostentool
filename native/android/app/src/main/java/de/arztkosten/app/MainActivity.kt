@@ -1,6 +1,16 @@
 package de.arztkosten.app
 
 import android.app.DatePickerDialog
+import android.content.Intent
+import android.provider.Settings
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.biometric.BiometricPrompt
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.fragment.app.FragmentActivity
+import androidx.core.content.ContextCompat
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -62,9 +72,13 @@ fun detectAmount(text: String): Int? {
         regex.findAll(line).mapNotNull { m -> parseCents(m.value)?.let { it to (it.toDouble() + if (listOf("gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag", "summe", "gesamt").any(context::contains)) 100000000.0 else 0.0) } }.toList()
     }.maxByOrNull { it.second }?.first
 }
-class MainActivity: ComponentActivity() {
+class MainActivity: FragmentActivity() {
     private lateinit var db: InvoiceDb
     private lateinit var root: LinearLayout
+    private var lockOverlay: View? = null
+    private var locked = true
+    private var authenticating = false
+    private var foreground = false
     private var currentScreen: () -> Unit = { overview() }
     private var selectedPhoto: String? = null
     private var pendingPhoto: String? = null
@@ -107,7 +121,108 @@ class MainActivity: ComponentActivity() {
         db = InvoiceDb(this)
         Brand.darkMode = getSharedPreferences("wa_ci_ui", MODE_PRIVATE).getBoolean("darkMode", false)
         applySystemBars()
+        // Block screenshots and sensitive previews in recent-apps.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         overview()
+        showLock()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        if (locked && !authenticating) {
+            window.decorView.post { if (locked && foreground && !authenticating) authenticate() }
+        }
+    }
+
+    override fun onStop() {
+        foreground = false
+        if (!authenticating) {
+            locked = true
+            showLock()
+        }
+        super.onStop()
+    }
+
+    private fun showLock() {
+        val content = findViewById<FrameLayout>(android.R.id.content) ?: return
+        lockOverlay?.let {
+            if (it.parent === content) return
+            (it.parent as? android.view.ViewGroup)?.removeView(it)
+        }
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Brand.background)
+            isClickable = true
+            isFocusable = true
+            elevation = px(20).toFloat()
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(px(26), px(24), px(26), px(24))
+        }
+        val icon = txt("🔒", 46f)
+        icon.gravity = Gravity.CENTER
+        body.addView(icon)
+        body.addView(gap(20))
+        val heading = txt("Arztkosten geschützt", 25f, Brand.navy, true)
+        heading.gravity = Gravity.CENTER
+        body.addView(heading)
+        body.addView(gap(12))
+        val description = txt("Bitte mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN entsperren.", 15f, Brand.muted)
+        description.gravity = Gravity.CENTER
+        body.addView(description)
+        body.addView(gap(24))
+        body.addView(btn("App entsperren") { authenticate() })
+        body.addView(gap(10))
+        body.addView(btn("Gerätesperre einrichten", false) {
+            startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+        })
+        overlay.addView(body, FrameLayout.LayoutParams(-1, -1))
+        content.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        lockOverlay = overlay
+    }
+
+    private fun authenticate() {
+        if (!locked || authenticating || !foreground) return
+        val authenticators = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+        if (BiometricManager.from(this).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            toast("Bitte richte Biometrie oder eine Geräte-PIN in den Einstellungen ein.")
+            showLock()
+            return
+        }
+        authenticating = true
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    authenticating = false
+                    if (!foreground) return
+                    locked = false
+                    val content = findViewById<FrameLayout>(android.R.id.content)
+                    lockOverlay?.let { content?.removeView(it) }
+                    lockOverlay = null
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    authenticating = false
+                    locked = true
+                    showLock()
+                }
+                override fun onAuthenticationFailed() {
+                    // The platform prompt remains open; don't expose invoices.
+                }
+            })
+        try {
+            prompt.authenticate(BiometricPrompt.PromptInfo.Builder()
+                .setTitle("WA-CI Arztkosten")
+                .setSubtitle("Rechnungen sicher öffnen")
+                .setAllowedAuthenticators(authenticators)
+                .build())
+        } catch (_: Exception) {
+            authenticating = false
+            locked = true
+            showLock()
+            toast("Geräte-Authentifizierung konnte nicht gestartet werden.")
+        }
     }
     private fun applySystemBars() {
         window.statusBarColor = Brand.background

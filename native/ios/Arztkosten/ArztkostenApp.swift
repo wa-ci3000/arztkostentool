@@ -2,6 +2,7 @@ import SwiftUI
 import Vision
 import PhotosUI
 import UIKit
+import LocalAuthentication
 
 private enum BrandStyle {
     static let navy = Color(uiColor: .label)
@@ -434,4 +435,92 @@ struct ContentView: View {
     }
 }
 
-@main struct ArztkostenApp: App { var body: some Scene { WindowGroup { ContentView() } } }
+// Der Systemdialog prüft Face ID / Touch ID bzw. den Gerätecode.
+@MainActor private final class AppUnlock: ObservableObject {
+    @Published var unlocked = false
+    @Published var message = "Entsperre die App mit Face ID, Touch ID oder deinem Gerätecode."
+    @Published var inProgress = false
+
+    func lock() {
+        unlocked = false
+        inProgress = false
+        message = "Entsperre die App mit Face ID, Touch ID oder deinem Gerätecode."
+    }
+
+    func authenticate() {
+        guard !unlocked && !inProgress else { return }
+        let context = LAContext()
+        context.localizedCancelTitle = "Abbrechen"
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            message = "Bitte richte Face ID, Touch ID oder einen Gerätecode in den iOS-Einstellungen ein."
+            return
+        }
+        inProgress = true
+        context.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Schütze deine vertraulichen Arztrechnungen") { [weak self] success, error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.inProgress = false
+                if success {
+                    self.unlocked = true
+                    self.message = ""
+                } else {
+                    self.message = "Nicht entsperrt. Erneut versuchen oder Gerätecode verwenden."
+                }
+            }
+        }
+    }
+}
+
+private struct ProtectedApp: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var lock = AppUnlock()
+
+    var body: some View {
+        Group {
+            if lock.unlocked {
+                ContentView()
+                    .privacySensitive()
+            } else {
+                ZStack {
+                    BrandStyle.paper.ignoresSafeArea()
+                    VStack(spacing: 22) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 52))
+                            .foregroundStyle(BrandStyle.teal)
+                        Text("WA-CI Arztkosten")
+                            .font(.title.bold())
+                        Text(lock.message)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(BrandStyle.subtle)
+                        Button {
+                            lock.authenticate()
+                        } label: {
+                            Label(lock.inProgress ? "Authentifizierung läuft …" : "Entsperren",
+                                  systemImage: "faceid")
+                                .frame(maxWidth: .infinity)
+                                .padding(16)
+                        }
+                        .disabled(lock.inProgress)
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(30)
+                }
+            }
+        }
+        .onAppear { if scenePhase == .active { lock.authenticate() } }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                lock.lock()
+            case .active:
+                lock.authenticate()
+            default:
+                break
+            }
+        }
+    }
+}
+
+@main struct ArztkostenApp: App { var body: some Scene { WindowGroup { ProtectedApp() } } }

@@ -1,6 +1,9 @@
 package de.arztkosten.app
 
 import android.app.DatePickerDialog
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.provider.Settings
 import android.view.WindowManager
@@ -50,9 +53,24 @@ data class Invoice(val id: Long, val title: String, val cents: Int, val percent:
     val bhOpen get() = (bhClaim - bhReceived).coerceAtLeast(0)
     val pkvOpen get() = (pkvClaim - pkvReceived).coerceAtLeast(0)
 }
-class InvoiceDb(context: Context): SQLiteOpenHelper(context, "arztkosten-native.db", null, 1) {
-    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, cents INTEGER NOT NULL, percent REAL NOT NULL, date TEXT NOT NULL, photo TEXT, bhReceived INTEGER NOT NULL DEFAULT 0, pkvReceived INTEGER NOT NULL DEFAULT 0)") }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+class InvoiceDb(context: Context): SQLiteOpenHelper(context, "arztkosten-native.db", null, 2) {
+    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, cents INTEGER NOT NULL, percent REAL NOT NULL, date TEXT NOT NULL, photo TEXT, bhReceived INTEGER NOT NULL DEFAULT 0, pkvReceived INTEGER NOT NULL DEFAULT 0, bhReminderSent INTEGER NOT NULL DEFAULT 0, pkvReminderSent INTEGER NOT NULL DEFAULT 0)") }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE invoices ADD COLUMN bhReminderSent INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE invoices ADD COLUMN pkvReminderSent INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+    fun reminderSent(id: Long, payer: String): Boolean {
+        val column = if (payer == "beihilfe") "bhReminderSent" else "pkvReminderSent"
+        readableDatabase.rawQuery("SELECT $column FROM invoices WHERE id=?", arrayOf(id.toString())).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) != 0 else true
+        }
+    }
+    fun markReminderSent(id: Long, payer: String) {
+        val column = if (payer == "beihilfe") "bhReminderSent" else "pkvReminderSent"
+        writableDatabase.update("invoices", ContentValues().apply { put(column, 1) }, "id=?", arrayOf(id.toString()))
+    }
     fun all(): List<Invoice> = readableDatabase.rawQuery("SELECT id,title,cents,percent,date,photo,bhReceived,pkvReceived FROM invoices ORDER BY date DESC,id DESC", null).use { c ->
         buildList { while (c.moveToNext()) add(Invoice(c.getLong(0), c.getString(1), c.getInt(2), c.getDouble(3), c.getString(4), c.getString(5), c.getInt(6), c.getInt(7))) }
     }
@@ -80,6 +98,9 @@ fun detectAmount(text: String): Int? {
 }
 class MainActivity: FragmentActivity() {
     private lateinit var db: InvoiceDb
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) ReminderScheduler.sync(this)
+    }
     private lateinit var root: LinearLayout
     private var lockOverlay: View? = null
     private var locked = true
@@ -131,6 +152,13 @@ class MainActivity: FragmentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         overview()
         showLock()
+        ReminderScheduler.createChannel(this)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            ReminderScheduler.sync(this)
+        }
     }
 
     override fun onResume() {
@@ -379,6 +407,7 @@ class MainActivity: FragmentActivity() {
         catch (_: Exception) { scanLabel?.text = "Galerie nicht verfügbar"; toast("Die Bilderauswahl konnte nicht geöffnet werden.") }
     }
     private fun overview() {
+        ReminderScheduler.sync(this)
         currentScreen = { overview() }
         screen("Deine Erstattungen", "Alle Rechnungen. Ein klarer Überblick.")
         val items = db.all()
@@ -522,6 +551,7 @@ class MainActivity: FragmentActivity() {
             .setPositiveButton("Löschen") { _, _ ->
                 try {
                     db.delete(inv.id)
+                    ReminderScheduler.cancel(this, inv.id)
                     inv.photo?.let { File(it).delete() }
                     overview()
                 } catch (_: Exception) { toast("Rechnung konnte nicht gelöscht werden.") }
@@ -568,6 +598,7 @@ class MainActivity: FragmentActivity() {
                     }
                     try {
                         db.payment(inv.id, column, received + cents)
+                        ReminderScheduler.sync(this)
                         detail(db.all().first { it.id == inv.id })
                     } catch (_: Exception) { toast("Zahlung konnte nicht gespeichert werden.") }
                 })
@@ -583,7 +614,7 @@ class MainActivity: FragmentActivity() {
                         .setPositiveButton("Speichern") { _, _ ->
                             val value = parseCents(edit.text.toString())
                             if (value == null || value > claim) toast("Ungültiger Betrag")
-                            else try { db.payment(inv.id, column, value); detail(db.all().first { it.id == inv.id }) }
+                            else try { db.payment(inv.id, column, value); ReminderScheduler.sync(this); detail(db.all().first { it.id == inv.id }) }
                             catch (_: Exception) { toast("Korrektur fehlgeschlagen") }
                         }.show()
                 })
@@ -595,6 +626,7 @@ class MainActivity: FragmentActivity() {
                 try {
                     db.payment(inv.id, "bhReceived", inv.bhClaim)
                     db.payment(inv.id, "pkvReceived", inv.pkvClaim)
+                    ReminderScheduler.sync(this)
                     detail(db.all().first { it.id == inv.id })
                 } catch (_: Exception) { toast("Erstattungen konnten nicht gespeichert werden.") }
             })

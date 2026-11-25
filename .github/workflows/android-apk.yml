@@ -5,6 +5,8 @@ on:
     paths:
       - 'native/android/**'
       - '.github/workflows/android-apk.yml'
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -38,7 +40,18 @@ jobs:
             echo 'Fehler: unnötige CAMERA-Berechtigung in APK gefunden'
             exit 1
           fi
+      - name: Veröffentliche APK als GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ASSET="app/build/outputs/apk/debug/app-debug.apk#Arztkosten-Android-v8.apk"
+          if gh release view v8-erinnerungen >/dev/null 2>&1; then
+            gh release upload v8-erinnerungen "$ASSET" --clobber
+          else
+            gh release create v8-erinnerungen "$ASSET" --title "Arztkosten v8 – Erstattungserinnerungen" --notes "Android-Debug-APK mit lokalen Erinnerungen ein Kalendermonat nach Einreichung für offene Beihilfe- und PKV-Beträge. Ohne Cloud-Pushserver. Die Zustellung hängt von Geräteeinstellungen und Energiesparregeln ab." --target "$GITHUB_SHA"
+          fi
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: Arztkosten-Android-debug-APK
           path: native/android/app/build/outputs/apk/debug/app-debug.apk

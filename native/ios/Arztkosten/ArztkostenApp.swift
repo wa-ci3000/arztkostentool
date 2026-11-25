@@ -2,6 +2,7 @@ import SwiftUI
 import Vision
 import PhotosUI
 import UIKit
+import UserNotifications
 import LocalAuthentication
 
 private enum BrandStyle {
@@ -42,12 +43,108 @@ struct Invoice: Codable, Identifiable {
     var pkvOpen: Int { max(0, pkvClaim - pkvReceived) }
 }
 
+// Lokale iOS-Erinnerungen ohne Push-Server oder externe API.
+// iOS begrenzt die Zahl ausstehender Benachrichtigungen; die nächsten 60
+// Termine werden beim Öffnen und bei Datenänderungen abgeglichen.
+@MainActor private final class ReminderCenter {
+    static let shared = ReminderCenter()
+    private let center = UNUserNotificationCenter.current()
+    private let prefix = "arztkosten-erstattung-"
+
+    private func id(_ invoice: Invoice, _ payer: String) -> String {
+        "\(prefix)\(invoice.id.uuidString)-\(payer)"
+    }
+    private func dueDate(_ invoice: Invoice) -> Date {
+        let calendar = Calendar.current
+        let initial = calendar.startOfDay(for: invoice.submittedAt)
+        let nextMonth = calendar.date(byAdding: .month, value: 1, to: initial) ?? initial
+        return calendar.date(bySettingHour: 10, minute: 0, second: 0, of: nextMonth) ?? nextMonth
+    }
+    func sync(invoices: [Invoice]) async {
+        let settings = await center.notificationSettings()
+        var permitted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+        if settings.authorizationStatus == .notDetermined {
+            permitted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        }
+
+        // Alles zur App Gehörige prüfen, nicht Benachrichtigungen anderer Apps löschen.
+        let pending = await center.pendingNotificationRequests()
+        let delivered = await center.deliveredNotifications()
+        let existingIds = Set(invoices.flatMap { invoice in
+            ["beihilfe", "pkv"].compactMap { payer in
+                let stillOpen = payer == "beihilfe" ? invoice.beihilfeOpen > 0 : invoice.pkvOpen > 0
+                return stillOpen ? id(invoice, payer) : nil
+            }
+        })
+        let obsolete = (pending.map(\.identifier) + delivered.map { $0.request.identifier })
+            .filter { $0.hasPrefix(prefix) && !existingIds.contains($0) }
+        center.removePendingNotificationRequests(withIdentifiers: obsolete)
+        center.removeDeliveredNotifications(withIdentifiers: obsolete)
+
+        // Bei abgeschlossener Erstattung eine vorherige Registrierung zurücksetzen.
+        for invoice in invoices {
+            for payer in ["beihilfe", "pkv"] {
+                let open = payer == "beihilfe" ? invoice.beihilfeOpen : invoice.pkvOpen
+                if open == 0 { UserDefaults.standard.removeObject(forKey: id(invoice, payer)) }
+            }
+        }
+        guard permitted else { return }
+
+        // Bereits ausgelieferte Termine nicht erneut eintragen, sonst gäbe es Duplikate.
+        let candidates = invoices.flatMap { invoice -> [(id: String, due: Date, payer: String)] in
+            ["beihilfe", "pkv"].compactMap { payer in
+                let open = payer == "beihilfe" ? invoice.beihilfeOpen : invoice.pkvOpen
+                guard open > 0 else { return nil }
+                return (id: id(invoice, payer), due: dueDate(invoice), payer: payer)
+            }
+        }.sorted { $0.due < $1.due }
+
+        let existingPending = Set(pending.map(\.identifier))
+        for candidate in candidates.prefix(60) {
+            if existingPending.contains(candidate.id) || UserDefaults.standard.bool(forKey: candidate.id) {
+                continue
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "Arztkosten – Erstattung offen"
+            content.body = candidate.payer == "beihilfe"
+                ? "Hast du das Geld von der Beihilfe für diesen Beleg bereits erhalten?"
+                : "Hast du das Geld von der Krankenkasse für diesen Beleg bereits erhalten?"
+            content.sound = .default
+            let trigger: UNNotificationTrigger
+            if candidate.due <= Date() {
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
+            } else {
+                let components = Calendar.current.dateComponents(
+                    [.year, .month, .day, .hour, .minute], from: candidate.due)
+                trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            }
+            do {
+                try await center.add(UNNotificationRequest(
+                    identifier: candidate.id, content: content, trigger: trigger))
+                UserDefaults.standard.set(true, forKey: candidate.id)
+            } catch {
+                // Bei fehlender Erlaubnis/Fehler später erneut versuchen.
+            }
+        }
+    }
+}
+
 @MainActor final class InvoiceStore: ObservableObject {
     @Published var invoices: [Invoice] = []
     private var file: URL { URL.documentsDirectory.appending(path: "invoices.json") }
     init() { load() }
     func load() { if let data = try? Data(contentsOf: file), let decoded = try? JSONDecoder().decode([Invoice].self, from: data) { invoices = decoded } }
-    func save() { if let data = try? JSONEncoder().encode(invoices) { try? data.write(to: file, options: .atomic) } }
+    func save() {
+        if let data = try? JSONEncoder().encode(invoices) {
+            try? data.write(to: file, options: .atomic)
+        }
+        let snapshot = invoices
+        Task { await ReminderCenter.shared.sync(invoices: snapshot) }
+    }
+    func refreshReminders() {
+        let snapshot = invoices
+        Task { await ReminderCenter.shared.sync(invoices: snapshot) }
+    }
     func add(_ invoice: Invoice) { invoices.insert(invoice, at: 0); save() }
     func remove(at offsets: IndexSet) { for index in offsets { if let photo = invoices[index].photoName { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: photo)) } }; invoices.remove(atOffsets: offsets); save() }
     func update(_ invoice: Invoice) { if let i = invoices.firstIndex(where: { $0.id == invoice.id }) { invoices[i] = invoice; save() } }
@@ -444,6 +541,7 @@ struct ContentView: View {
         }
         .environmentObject(store)
         .preferredColorScheme(darkMode ? .dark : .light)
+        .onAppear { store.refreshReminders() }
     }
 }
 

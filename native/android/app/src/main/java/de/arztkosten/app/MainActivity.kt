@@ -3,7 +3,6 @@ package de.arztkosten.app
 import android.app.DatePickerDialog
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.provider.Settings
 import android.view.WindowManager

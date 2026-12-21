@@ -84,8 +84,27 @@ fun germanDate(isoDate: String): String = runCatching {
 }.getOrDefault(isoDate)
 fun money(cents: Int): String = NumberFormat.getCurrencyInstance(Locale.GERMANY).format(cents / 100.0)
 fun parseCents(value: String): Int? {
-    val cleaned = value.replace("€", "").replace(" ", "").replace(".", "").replace(",", ".")
-    return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 && it <= 10000000 }?.let { (it * 100).roundToInt() }
+    val cleaned = value.replace("€", "").replace(" ", "").replace("\u00A0", "").trim()
+    if (cleaned.isEmpty()) return null
+    val comma = cleaned.lastIndexOf(',')
+    val dot = cleaned.lastIndexOf('.')
+    val normalized = when {
+        comma >= 0 && dot >= 0 -> {
+            val decimal = if (comma > dot) ',' else '.'
+            val grouping = if (decimal == ',') '.' else ','
+            cleaned.replace(grouping.toString(), "").replace(decimal, '.')
+        }
+        comma >= 0 -> {
+            val decimals = cleaned.length - comma - 1
+            if (decimals in 1..2) cleaned.replace(",", ".") else cleaned.replace(",", "")
+        }
+        dot >= 0 -> {
+            val decimals = cleaned.length - dot - 1
+            if (decimals in 1..2) cleaned else cleaned.replace(".", "")
+        }
+        else -> cleaned
+    }
+    return normalized.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 && it <= 10000000 }?.let { (it * 100).roundToInt() }
 }
 fun detectAmount(text: String): Int? {
     val lines = text.lines()
@@ -336,6 +355,7 @@ class MainActivity: FragmentActivity() {
             setTextColor(Brand.inputText)
             setHintTextColor(Brand.inputHint)
             inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            if (numeric) keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789,.")
             setPadding(px(16), px(12), px(16), px(12))
             background = Brand.shape(Brand.inputBackground, px(13).toFloat(), Brand.inputBorder)
             minHeight = px(52)
@@ -588,6 +608,14 @@ class MainActivity: FragmentActivity() {
             infoRow(card, "Bereits erhalten", money(received), Brand.teal)
             infoRow(card, "Noch offen", money((claim-received).coerceAtLeast(0)), Brand.orange)
             if (received < claim) {
+                card.addView(btn("✓  Gesamten Betrag von $name erhalten") {
+                    try {
+                        db.payment(inv.id, column, claim)
+                        ReminderScheduler.sync(this)
+                        detail(db.all().first { it.id == inv.id })
+                    } catch (_: Exception) { toast("Erstattung konnte nicht gespeichert werden.") }
+                })
+                card.addView(gap(8))
                 val payment = field(card, "Erhaltene Teilzahlung (€)", "z. B. 50,00", numeric = true)
                 card.addView(btn("Zahlung hinzufügen") {
                     val cents = parseCents(payment.text.toString())
@@ -619,17 +647,6 @@ class MainActivity: FragmentActivity() {
                 })
             }
             addCard(card)
-        }
-        if (inv.bhOpen + inv.pkvOpen > 0) {
-            root.addView(btn("✓  Vollständig erhalten") {
-                try {
-                    db.payment(inv.id, "bhReceived", inv.bhClaim)
-                    db.payment(inv.id, "pkvReceived", inv.pkvClaim)
-                    ReminderScheduler.sync(this)
-                    detail(db.all().first { it.id == inv.id })
-                } catch (_: Exception) { toast("Erstattungen konnten nicht gespeichert werden.") }
-            })
-            root.addView(gap(14))
         }
         paymentCard("Beihilfe", inv.bhClaim, inv.bhReceived, "bhReceived")
         paymentCard("Private Krankenversicherung", inv.pkvClaim, inv.pkvReceived, "pkvReceived")

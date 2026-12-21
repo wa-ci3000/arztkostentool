@@ -6,14 +6,14 @@ export function parseAmount(value: string): number | null {
   let normalized = cleaned;
   if (comma >= 0 && dot >= 0) {
     const decimal = comma > dot ? ',' : '.';
-    const grouping = decimal === ',' ? /\\./g : /,/g;
+    const grouping = decimal === ',' ? /\./g : /,/g;
     normalized = cleaned.replace(grouping, '').replace(decimal, '.');
   } else if (comma >= 0) {
     const decimals = cleaned.length - comma - 1;
     normalized = decimals >= 1 && decimals <= 2 ? cleaned.replace(',', '.') : cleaned.replace(/,/g, '');
   } else if (dot >= 0) {
     const decimals = cleaned.length - dot - 1;
-    normalized = decimals >= 1 && decimals <= 2 ? cleaned : cleaned.replace(/\\./g, '');
+    normalized = decimals >= 1 && decimals <= 2 ? cleaned : cleaned.replace(/\./g, '');
   }
   const n = Number(normalized);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;

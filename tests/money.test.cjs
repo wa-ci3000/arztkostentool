@@ -11,3 +11,5 @@ test('Betrag in deutscher Schreibweise',()=>assert.equal(exports.parseAmount('1.
 test('Betrag mit Dezimalpunkt',()=>assert.equal(exports.parseAmount('1234.56'),123456));
 test('Betrag mit deutschem Dezimalkomma ohne Tausenderpunkt',()=>assert.equal(exports.parseAmount('1234,56'),123456));
 test('OCR bevorzugt Rechnungsbetrag',()=>assert.equal(exports.detectAmount('Leistung 25,00\nGesamtbetrag 150,00 EUR'),15000));
+
+test('Tausenderpunkt ohne Dezimalstellen',()=>assert.equal(exports.parseAmount('1.234'),123400));

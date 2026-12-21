@@ -152,10 +152,10 @@ export default function App() {
       <Text style={styles.label}>Bezeichnung (optional)</Text>
       <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="z. B. Zahnarzt" />
       <Text style={styles.label}>Rechnungsbetrag in €</Text>
-      <TextInput style={styles.input} value={amount} onChangeText={setAmount} placeholder="z. B. 125,80" keyboardType="decimal-pad" />
+      <TextInput style={styles.input} value={amount} onChangeText={setAmount} placeholder="z. B. 125,80" keyboardType="default" />
       <Text style={styles.hint}>Automatisch erkannte Beträge bitte prüfen.</Text>
       <Text style={styles.label}>Beihilfeanteil in % (PKV erhält den Rest)</Text>
-      <TextInput style={styles.input} value={percent} onChangeText={setPercent} keyboardType="decimal-pad" />
+      <TextInput style={styles.input} value={percent} onChangeText={setPercent} keyboardType="default" />
       {preview && <View style={styles.preview}><Text>Beihilfe: {euro(preview.beihilfe)}</Text><Text>PKV: {euro(preview.pkv)}</Text></View>}
       <Text style={styles.label}>Einreichdatum (JJJJ-MM-TT)</Text>
       <TextInput style={styles.input} value={date} onChangeText={setDate} placeholder="2026-11-21" autoCapitalize="none" />

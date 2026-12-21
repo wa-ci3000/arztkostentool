@@ -165,8 +165,32 @@ private let germanDateFormatter: DateFormatter = {
 func germanDate(_ date: Date) -> String { germanDateFormatter.string(from: date) }
 func money(_ cents: Int) -> String { (Double(cents) / 100).formatted(.currency(code: "EUR").locale(Locale(identifier: "de_DE"))) }
 func parseCents(_ value: String) -> Int? {
-    let cleaned = value.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "€", with: "")
-    let normalized = cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+    let cleaned = value
+        .replacingOccurrences(of: " ", with: "")
+        .replacingOccurrences(of: "\u{00a0}", with: "")
+        .replacingOccurrences(of: "€", with: "")
+    guard !cleaned.isEmpty else { return nil }
+    let comma = cleaned.lastIndex(of: ",")
+    let dot = cleaned.lastIndex(of: ".")
+    let normalized: String
+    if let comma, let dot {
+        let decimal = comma > dot ? "," : "."
+        let grouping = decimal == "," ? "." : ","
+        normalized = cleaned.replacingOccurrences(of: grouping, with: "")
+            .replacingOccurrences(of: decimal, with: ".")
+    } else if let comma {
+        let decimals = cleaned.distance(from: cleaned.index(after: comma), to: cleaned.endIndex)
+        normalized = (1...2).contains(decimals)
+            ? cleaned.replacingOccurrences(of: ",", with: ".")
+            : cleaned.replacingOccurrences(of: ",", with: "")
+    } else if let dot {
+        let decimals = cleaned.distance(from: cleaned.index(after: dot), to: cleaned.endIndex)
+        normalized = (1...2).contains(decimals)
+            ? cleaned
+            : cleaned.replacingOccurrences(of: ".", with: "")
+    } else {
+        normalized = cleaned
+    }
     guard let amount = Double(normalized), amount.isFinite, amount >= 0 else { return nil }
     return Int((amount * 100).rounded())
 }
@@ -228,8 +252,8 @@ struct NewInvoiceView: View {
                 }
                 Section("02  ·  Rechnungsdaten") {
                     TextField("Bezeichnung", text: $title).foregroundStyle(.primary)
-                    TextField("Rechnungsbetrag (€)", text: $amount).foregroundStyle(.primary).keyboardType(.decimalPad)
-                    TextField("Beihilfeanteil (%)", text: $percent).foregroundStyle(.primary).keyboardType(.decimalPad)
+                    TextField("Rechnungsbetrag (€)", text: $amount).foregroundStyle(.primary).keyboardType(.numbersAndPunctuation)
+                    TextField("Beihilfeanteil (%)", text: $percent).foregroundStyle(.primary).keyboardType(.numbersAndPunctuation)
                     DatePicker("Einreichdatum", selection: $date, displayedComponents: .date)
                         .environment(\.locale, Locale(identifier: "de_DE"))
                     Text("Gewählt: \(germanDate(date))")
@@ -291,8 +315,19 @@ struct PaymentRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack { Text(name).bold(); Spacer(); Text("Anspruch \(money(claim))") }
             HStack { Text("Erhalten \(money(received))"); Spacer(); Text("Offen \(money(max(0, claim - received)))").foregroundStyle(.orange) }
+            if received < claim {
+                Button {
+                    received = claim
+                    input = ""
+                    error = false
+                } label: {
+                    Label("Gesamten Betrag von \(name) erhalten", systemImage: "checkmark.circle.fill")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderedProminent)
+            }
             HStack {
-                TextField("Zahlung in €", text: $input).keyboardType(.decimalPad)
+                TextField("Zahlung in €", text: $input).keyboardType(.numbersAndPunctuation)
                 Button("Zahlung buchen") {
                     if let cents = parseCents(input), cents > 0, received + cents <= claim { received += cents; input = ""; error = false }
                     else { error = true }
@@ -316,20 +351,6 @@ struct InvoiceDetailView: View {
                 LabeledContent("Einreichdatum", value: germanDate(invoice.submittedAt))
                 LabeledContent("Beihilfeanteil", value: "\(invoice.beihilfePercent.formatted()) %")
                 if let photoName = invoice.photoName, let image = UIImage(contentsOfFile: URL.documentsDirectory.appending(path: photoName).path) { Image(uiImage: image).resizable().scaledToFit() }
-            }
-            if invoice.beihilfeOpen + invoice.pkvOpen > 0 {
-                Section {
-                    Button {
-                        invoice.beihilfeReceived = invoice.beihilfeClaim
-                        invoice.pkvReceived = invoice.pkvClaim
-                        store.update(invoice)
-                    } label: {
-                        Label("Vollständig erhalten", systemImage: "checkmark.circle.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .accessibilityHint("Vermerkt beide offenen Erstattungsbeträge von PKV und Beihilfe als vollständig erhalten")
-                }
             }
             Section("Beihilfe") { PaymentRow(name: "Beihilfe", claim: invoice.beihilfeClaim, received: $invoice.beihilfeReceived) }
             Section("PKV") { PaymentRow(name: "PKV", claim: invoice.pkvClaim, received: $invoice.pkvReceived) }

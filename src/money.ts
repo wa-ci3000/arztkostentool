@@ -1,10 +1,20 @@
 export function parseAmount(value: string): number | null {
   const cleaned = value.replace(/[^\d,.-]/g, '').trim();
   if (!cleaned) return null;
-  const lastComma = cleaned.lastIndexOf(',');
-  const lastDot = cleaned.lastIndexOf('.');
-  const decimal = lastComma > lastDot ? ',' : '.';
-  const normalized = cleaned.replace(new RegExp(decimal === ',' ? '\\.' : ',', 'g'), '').replace(decimal, '.');
+  const comma = cleaned.lastIndexOf(',');
+  const dot = cleaned.lastIndexOf('.');
+  let normalized = cleaned;
+  if (comma >= 0 && dot >= 0) {
+    const decimal = comma > dot ? ',' : '.';
+    const grouping = decimal === ',' ? /\\./g : /,/g;
+    normalized = cleaned.replace(grouping, '').replace(decimal, '.');
+  } else if (comma >= 0) {
+    const decimals = cleaned.length - comma - 1;
+    normalized = decimals >= 1 && decimals <= 2 ? cleaned.replace(',', '.') : cleaned.replace(/,/g, '');
+  } else if (dot >= 0) {
+    const decimals = cleaned.length - dot - 1;
+    normalized = decimals >= 1 && decimals <= 2 ? cleaned : cleaned.replace(/\\./g, '');
+  }
   const n = Number(normalized);
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
 }

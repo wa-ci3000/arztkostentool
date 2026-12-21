@@ -355,7 +355,7 @@ class MainActivity: FragmentActivity() {
             setTextColor(Brand.inputText)
             setHintTextColor(Brand.inputHint)
             inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            if (numeric) keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789,.")
+            if (numeric && Build.VERSION.SDK_INT >= 24) imeHintLocales = android.os.LocaleList.forLanguageTags("de-DE")
             setPadding(px(16), px(12), px(16), px(12))
             background = Brand.shape(Brand.inputBackground, px(13).toFloat(), Brand.inputBorder)
             minHeight = px(52)

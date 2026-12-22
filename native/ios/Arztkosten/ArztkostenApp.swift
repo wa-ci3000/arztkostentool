@@ -60,7 +60,22 @@ struct Invoice: Codable, Identifiable {
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: initial) ?? initial
         return calendar.date(bySettingHour: 10, minute: 0, second: 0, of: nextMonth) ?? nextMonth
     }
+    private var queued: [Invoice]?
+    private var syncing = false
+
+    // Coalesce updates while awaiting the notification center.
     func sync(invoices: [Invoice]) async {
+        queued = invoices
+        guard !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        while let snapshot = queued {
+            queued = nil
+            await reconcile(snapshot)
+        }
+    }
+
+    private func reconcile(_ invoices: [Invoice]) async {
         let settings = await center.notificationSettings()
         var permitted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
         if settings.authorizationStatus == .notDetermined {
@@ -192,7 +207,7 @@ func parseCents(_ value: String) -> Int? {
         .replacingOccurrences(of: #"[ \u00a0\u202f](?=\d{3}(?:[ ,.\u00a0\u202f]|$))"#, with: ".", options: .regularExpression)
     guard clean.range(of: #"^(?:[0-9]+|[0-9]*[,.][0-9]{1,2}|[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]{1,2})$"#, options: .regularExpression) != nil else { return nil }
     let fraction = clean.range(of: #"[,.][0-9]{1,2}$"#, options: .regularExpression)
-    let whole = clean[..<(fraction?.lowerBound ?? clean.endIndex)].filter { $0.isNumber }
+    let whole = String(clean[..<(fraction?.lowerBound ?? clean.endIndex)].filter { $0.isNumber })
     let digits = fraction.map { String(clean[$0].dropFirst()) } ?? ""
     guard let euros = Int(whole.isEmpty ? "0" : whole), euros <= 10_000_000,
           let minor = Int((digits + "00").prefix(2)) else { return nil }

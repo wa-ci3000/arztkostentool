@@ -167,7 +167,10 @@ class MainActivity: FragmentActivity() {
         applySystemBars()
         // Block screenshots and sensitive previews in recent-apps.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        overview()
+        val requestedId = intent.getLongExtra("invoiceId", -1L)
+        intent.removeExtra("invoiceId")
+        val requested = if (requestedId > 0) db.all().firstOrNull { it.id == requestedId } else null
+        if (requested == null) overview() else detail(requested)
         showLock()
         ReminderScheduler.createChannel(this)
         if (android.os.Build.VERSION.SDK_INT >= 33 &&

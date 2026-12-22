@@ -100,10 +100,10 @@ struct Invoice: Codable, Identifiable {
         }.sorted { $0.due < $1.due }
 
         let existingPending = Set(pending.map(\.identifier))
-        for candidate in candidates.prefix(60) {
-            if existingPending.contains(candidate.id) || UserDefaults.standard.bool(forKey: candidate.id) {
-                continue
-            }
+        var remaining = max(0, 60 - existingPending.subtracting(obsolete).count)
+        for candidate in candidates {
+            guard remaining > 0 else { break }
+            if existingPending.contains(candidate.id) || UserDefaults.standard.bool(forKey: candidate.id) { continue }
             let content = UNMutableNotificationContent()
             content.title = "Arztkosten – Erstattung offen"
             content.body = candidate.payer == "beihilfe"
@@ -121,6 +121,7 @@ struct Invoice: Codable, Identifiable {
             do {
                 try await center.add(UNNotificationRequest(
                     identifier: candidate.id, content: content, trigger: trigger))
+                remaining -= 1
                 UserDefaults.standard.set(true, forKey: candidate.id)
             } catch {
                 // Bei fehlender Erlaubnis/Fehler später erneut versuchen.
@@ -132,26 +133,47 @@ struct Invoice: Codable, Identifiable {
 @MainActor final class InvoiceStore: ObservableObject {
     @Published var invoices: [Invoice] = []
     private var file: URL { URL.documentsDirectory.appending(path: "invoices.json") }
-    init() { load() }
-    func load() { if let data = try? Data(contentsOf: file), let decoded = try? JSONDecoder().decode([Invoice].self, from: data) { invoices = decoded } }
-    func save() {
-        if let data = try? JSONEncoder().encode(invoices) {
-            try? data.write(to: file, options: .atomic)
+    @Published var storageError: String?
+    private(set) var loadFailed = false
+    init() {
+        do {
+            invoices = try JSONDecoder().decode([Invoice].self, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // First launch
+        } catch {
+            loadFailed = true
+            storageError = "Rechnungen konnten nicht geladen werden. Speichern ist zum Schutz der Datei gesperrt. Bitte App erneut öffnen."
         }
-        let snapshot = invoices
-        Task { await ReminderCenter.shared.sync(invoices: snapshot) }
+    }
+    private func persist(_ next: [Invoice]) -> Bool {
+        guard !loadFailed else { return false }
+        do {
+            try JSONEncoder().encode(next).write(to: file, options: .atomic)
+            invoices = next
+            refreshReminders()
+            return true
+        } catch {
+            storageError = "Änderung konnte nicht gespeichert werden. Bitte Speicherplatz prüfen."
+            return false
+        }
     }
     func refreshReminders() {
+        guard !loadFailed else { return }
         let snapshot = invoices
         Task { await ReminderCenter.shared.sync(invoices: snapshot) }
     }
-    func add(_ invoice: Invoice) { invoices.insert(invoice, at: 0); save() }
-    func remove(at offsets: IndexSet) { for index in offsets { if let photo = invoices[index].photoName { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: photo)) } }; invoices.remove(atOffsets: offsets); save() }
-    func update(_ invoice: Invoice) { if let i = invoices.firstIndex(where: { $0.id == invoice.id }) { invoices[i] = invoice; save() } }
-    func delete(_ invoice: Invoice) {
+    func add(_ invoice: Invoice) -> Bool { persist([invoice] + invoices) }
+    func update(_ invoice: Invoice) -> Bool {
+        guard let i = invoices.firstIndex(where: { $0.id == invoice.id }) else { return false }
+        if invoices[i].beihilfeReceived == invoice.beihilfeReceived && invoices[i].pkvReceived == invoice.pkvReceived { return true }
+        var next = invoices
+        next[i] = invoice
+        return persist(next)
+    }
+    @discardableResult func delete(_ invoice: Invoice) -> Bool {
+        guard persist(invoices.filter { $0.id != invoice.id }) else { return false }
         if let photo = invoice.photoName { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: photo)) }
-        invoices.removeAll { $0.id == invoice.id }
-        save()
+        return true
     }
 }
 
@@ -165,34 +187,17 @@ private let germanDateFormatter: DateFormatter = {
 func germanDate(_ date: Date) -> String { germanDateFormatter.string(from: date) }
 func money(_ cents: Int) -> String { (Double(cents) / 100).formatted(.currency(code: "EUR").locale(Locale(identifier: "de_DE"))) }
 func parseCents(_ value: String) -> Int? {
-    let cleaned = value
-        .replacingOccurrences(of: " ", with: "")
-        .replacingOccurrences(of: "\u{00a0}", with: "")
-        .replacingOccurrences(of: "€", with: "")
-    guard !cleaned.isEmpty else { return nil }
-    let comma = cleaned.lastIndex(of: ",")
-    let dot = cleaned.lastIndex(of: ".")
-    let normalized: String
-    if let comma, let dot {
-        let decimal = comma > dot ? "," : "."
-        let grouping = decimal == "," ? "." : ","
-        normalized = cleaned.replacingOccurrences(of: grouping, with: "")
-            .replacingOccurrences(of: decimal, with: ".")
-    } else if let comma {
-        let decimals = cleaned.distance(from: cleaned.index(after: comma), to: cleaned.endIndex)
-        normalized = (1...2).contains(decimals)
-            ? cleaned.replacingOccurrences(of: ",", with: ".")
-            : cleaned.replacingOccurrences(of: ",", with: "")
-    } else if let dot {
-        let decimals = cleaned.distance(from: cleaned.index(after: dot), to: cleaned.endIndex)
-        normalized = (1...2).contains(decimals)
-            ? cleaned
-            : cleaned.replacingOccurrences(of: ".", with: "")
-    } else {
-        normalized = cleaned
-    }
-    guard let amount = Double(normalized), amount.isFinite, amount >= 0 else { return nil }
-    return Int((amount * 100).rounded())
+    let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: #"\s*(?:€|EUR)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        .replacingOccurrences(of: #"[ \u00a0\u202f](?=\d{3}(?:[ ,.\u00a0\u202f]|$))"#, with: ".", options: .regularExpression)
+    guard clean.range(of: #"^(?:[0-9]+|[0-9]*[,.][0-9]{1,2}|[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]{1,2})$"#, options: .regularExpression) != nil else { return nil }
+    let fraction = clean.range(of: #"[,.][0-9]{1,2}$"#, options: .regularExpression)
+    let whole = clean[..<(fraction?.lowerBound ?? clean.endIndex)].filter { $0.isNumber }
+    let digits = fraction.map { String(clean[$0].dropFirst()) } ?? ""
+    guard let euros = Int(whole.isEmpty ? "0" : whole), euros <= 10_000_000,
+          let minor = Int((digits + "00").prefix(2)) else { return nil }
+    let cents = euros * 100 + minor
+    return cents <= 1_000_000_000 ? cents : nil
 }
 func detectedCents(_ text: String) -> Int? {
     let lines = text.components(separatedBy: .newlines)
@@ -203,7 +208,8 @@ func detectedCents(_ text: String) -> Int? {
         let context = lines[max(0,index-1)...min(lines.count-1,index+1)].joined(separator: " ").lowercased()
         for match in regex.matches(in: line, range: range) {
             if let r = Range(match.range, in: line), let cents = parseCents(String(line[r])) {
-                let bonus = ["gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag", "summe", "gesamt"].contains(where: context.contains) ? 100000000.0 : 0.0
+                let direct = ["gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag"].contains(where: line.lowercased().contains)
+                let bonus = direct ? 3e9 : ["gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag", "summe", "gesamt"].contains(where: context.contains) ? 1.1e9 : 0.0
                 candidates.append((cents, bonus + Double(cents)))
             }
         }
@@ -274,9 +280,14 @@ struct NewInvoiceView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Speichern") { save() } }
             }
-            .sheet(isPresented: $showCamera) { CameraPicker { image in photo = image; recognize(image) } }
+            .sheet(isPresented: $showCamera) { CameraPicker { image in selectedPhoto = nil; photo = image; recognize(image) } }
             .onChange(of: selectedPhoto) { _, selection in
-                Task { if let data = try? await selection?.loadTransferable(type: Data.self), let image = UIImage(data: data) { photo = image; recognize(image) } }
+                Task {
+                    guard let selection, let data = try? await selection.loadTransferable(type: Data.self),
+                          selectedPhoto == selection, let image = UIImage(data: data) else { return }
+                    photo = image
+                    recognize(image)
+                }
             }
         }
     }
@@ -289,7 +300,9 @@ struct NewInvoiceView: View {
             try? VNImageRequestHandler(cgImage: cgImage).perform([request])
             let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
             let found = detectedCents(text)
-            await MainActor.run { if let found { amount = String(format: "%.2f", Double(found)/100).replacingOccurrences(of: ".", with: ",") } else { warning = "Kein Betrag erkannt. Bitte manuell eingeben." } }
+            await MainActor.run {
+                guard photo === image, amount.isEmpty else { return }
+                if let found { amount = String(format: "%.2f", Double(found)/100).replacingOccurrences(of: ".", with: ",") } else { warning = "Kein Betrag erkannt. Bitte manuell eingeben." } }
         }
     }
     private func save() {
@@ -300,7 +313,12 @@ struct NewInvoiceView: View {
             do { try data.write(to: URL.documentsDirectory.appending(path: name), options: .atomic); photoName = name }
             catch { warning = "Foto konnte nicht gespeichert werden."; return }
         }
-        store.add(Invoice(title: title.isEmpty ? "Arztrechnung" : title, cents: cents, beihilfePercent: share, submittedAt: date, photoName: photoName))
+        guard store.add(Invoice(title: title.isEmpty ? "Arztrechnung" : title, cents: cents, beihilfePercent: share, submittedAt: date, photoName: photoName)) else {
+            if let photoName { try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: photoName)) }
+            warning = store.storageError ?? "Speichern gesperrt. Bitte App erneut öffnen."
+            store.storageError = nil
+            return
+        }
         dismiss()
     }
 }
@@ -325,16 +343,18 @@ struct PaymentRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderedProminent)
+                HStack {
+                    TextField("Zahlung in €", text: $input).keyboardType(.numbersAndPunctuation)
+                    Button("Zahlung buchen") {
+                        if let cents = parseCents(input), cents > 0, cents <= claim - received { received += cents; input = ""; error = false }
+                        else { error = true }
+                    }.buttonStyle(.borderedProminent)
+                }
+                if error { Text("Betrag muss positiv sein und darf den offenen Anspruch nicht übersteigen.").font(.caption).foregroundStyle(.red) }
+            } else {
+                Label(claim == 0 ? "Kein Anspruch" : "Vollständig erhalten", systemImage: "checkmark.circle")
             }
-            HStack {
-                TextField("Zahlung in €", text: $input).keyboardType(.numbersAndPunctuation)
-                Button("Zahlung buchen") {
-                    if let cents = parseCents(input), cents > 0, received + cents <= claim { received += cents; input = ""; error = false }
-                    else { error = true }
-                }.buttonStyle(.borderedProminent)
-            }
-            if error { Text("Betrag muss positiv sein und darf den offenen Anspruch nicht übersteigen.").font(.caption).foregroundStyle(.red) }
-            if received > 0 { Button("Zahlungen zurücksetzen", role: .destructive) { received = 0 }.font(.caption) }
+            if received > 0 { Button("Zahlungen zurücksetzen", role: .destructive) { received = 0; input = ""; error = false }.font(.caption) }
         }
     }
 }
@@ -359,14 +379,18 @@ struct InvoiceDetailView: View {
             }
         }
         .confirmationDialog("Rechnung unwiderruflich löschen?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { store.delete(invoice); dismiss() }
+            Button("Löschen", role: .destructive) { if store.delete(invoice) { dismiss() } }
         }
         .navigationTitle(invoice.title)
         .scrollContentBackground(.hidden)
         .background(BrandStyle.paper)
         .tint(BrandStyle.teal)
-        .onChange(of: invoice.beihilfeReceived) { _, _ in store.update(invoice) }
-        .onChange(of: invoice.pkvReceived) { _, _ in store.update(invoice) }
+        .onChange(of: invoice.beihilfeReceived) { old, _ in
+            if !store.update(invoice) { invoice.beihilfeReceived = old }
+        }
+        .onChange(of: invoice.pkvReceived) { old, _ in
+            if !store.update(invoice) { invoice.pkvReceived = old }
+        }
     }
 }
 
@@ -561,6 +585,11 @@ struct ContentView: View {
             }
         }
         .environmentObject(store)
+        .disabled(store.loadFailed)
+        .alert("Rechnungsspeicher", isPresented: Binding(
+            get: { store.storageError != nil },
+            set: { if !$0 { store.storageError = nil } }
+        )) { Button("OK") { store.storageError = nil } } message: { Text(store.storageError ?? "") }
         .preferredColorScheme(darkMode ? .dark : .light)
         .onAppear { store.refreshReminders() }
     }

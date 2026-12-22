@@ -17,7 +17,7 @@ const formatDate = (date: string) => {
 };
 const validDate = (value: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const d = new Date(value + 'T12:00:00');
+  const d = new Date(value + 'T12:00:00Z');
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
 };
 function Action({ label, onPress, secondary = false }: { label: string; onPress: () => void; secondary?: boolean }) {
@@ -53,7 +53,7 @@ export default function App() {
         const extracted = await extractTextFromImage(uri);
         const text = Array.isArray(extracted) ? extracted.join('\n') : String(extracted ?? '');
         const cents = detectAmount(text);
-        if (cents !== null) setAmount((cents / 100).toFixed(2).replace('.', ','));
+        if (cents !== null) setAmount(current => current || (cents / 100).toFixed(2).replace('.', ','));
         else Alert.alert('Kein Betrag erkannt', 'Bitte gib den Rechnungsbetrag manuell ein.');
       } catch {
         Alert.alert('Texterkennung nicht verfügbar', 'Bitte gib den Rechnungsbetrag manuell ein.');
@@ -146,7 +146,7 @@ export default function App() {
       })}
     </> : <>
       <Text style={styles.section}>Neue Rechnung</Text>
-      <View style={styles.row}><View style={{ flex: 1 }}><Action label="Foto aufnehmen" onPress={() => void scan(true)} secondary /></View><View style={{ flex: 1 }}><Action label="Bild wählen" onPress={() => void scan(false)} secondary /></View></View>
+      <View style={styles.row}><View style={{ flex: 1 }}><Action label="Foto aufnehmen" onPress={() => !busy && void scan(true)} secondary /></View><View style={{ flex: 1 }}><Action label="Bild wählen" onPress={() => !busy && void scan(false)} secondary /></View></View>
       {imageUri && <Image source={{ uri: imageUri }} style={styles.photo} resizeMode="contain" />}
       {busy && <Text style={styles.muted}>Bitte warten …</Text>}
       <Text style={styles.label}>Bezeichnung (optional)</Text>
@@ -161,7 +161,7 @@ export default function App() {
       <TextInput style={styles.input} value={date} onChangeText={setDate} placeholder="2026-11-21" autoCapitalize="none" />
       <Text style={styles.hint}>Das Datum dokumentiert die Einreichung; die App versendet keine Rechnung.</Text>
       <Action label={busy ? 'Bitte warten …' : 'Rechnung speichern'} onPress={() => { if (!busy) void save(); }} />
-      <Action label="Abbrechen" secondary onPress={reset} />
+      <Action label="Abbrechen" secondary onPress={() => { if (!busy) reset(); }} />
     </>}
   </ScrollView></KeyboardAvoidingView></SafeAreaView>;
 }

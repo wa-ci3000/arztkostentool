@@ -74,7 +74,14 @@ class InvoiceDb(context: Context): SQLiteOpenHelper(context, "arztkosten-native.
         buildList { while (c.moveToNext()) add(Invoice(c.getLong(0), c.getString(1), c.getInt(2), c.getDouble(3), c.getString(4), c.getString(5), c.getInt(6), c.getInt(7))) }
     }
     fun add(title: String, cents: Int, percent: Double, date: String, photo: String?) { writableDatabase.insertOrThrow("invoices", null, ContentValues().apply { put("title", title); put("cents", cents); put("percent", percent); put("date", date); put("photo", photo) }) }
-    fun payment(id: Long, field: String, cents: Int) { require(field == "bhReceived" || field == "pkvReceived"); writableDatabase.update("invoices", ContentValues().apply { put(field, cents) }, "id=?", arrayOf(id.toString())) }
+    fun payment(id: Long, field: String, cents: Int, claim: Int) {
+        require(field == "bhReceived" || field == "pkvReceived")
+        require(cents in 0..claim)
+        writableDatabase.update("invoices", ContentValues().apply {
+            put(field, cents)
+            if (cents == claim) put(if (field == "bhReceived") "bhReminderSent" else "pkvReminderSent", 0)
+        }, "id=?", arrayOf(id.toString()))
+    }
     fun delete(id: Long) { writableDatabase.delete("invoices", "id=?", arrayOf(id.toString())) }
 }
 private val germanDateFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.GERMANY)
@@ -82,36 +89,26 @@ fun germanDate(date: LocalDate): String = date.format(germanDateFormatter)
 fun germanDate(isoDate: String): String = runCatching {
     germanDate(LocalDate.parse(isoDate))
 }.getOrDefault(isoDate)
-fun money(cents: Int): String = NumberFormat.getCurrencyInstance(Locale.GERMANY).format(cents / 100.0)
+fun money(cents: Number): String = NumberFormat.getCurrencyInstance(Locale.GERMANY).format(cents.toDouble() / 100.0)
+private val amountPattern = Regex("""^(?:[0-9]+|[0-9]*[,.][0-9]{1,2}|[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]{1,2})$""")
+private val fractionPattern = Regex("""[,.]([0-9]{1,2})$""")
 fun parseCents(value: String): Int? {
-    val cleaned = value.replace("€", "").replace(" ", "").replace("\u00A0", "").trim()
-    if (cleaned.isEmpty()) return null
-    val comma = cleaned.lastIndexOf(',')
-    val dot = cleaned.lastIndexOf('.')
-    val normalized = when {
-        comma >= 0 && dot >= 0 -> {
-            val decimal = if (comma > dot) ',' else '.'
-            val grouping = if (decimal == ',') '.' else ','
-            cleaned.replace(grouping.toString(), "").replace(decimal, '.')
-        }
-        comma >= 0 -> {
-            val decimals = cleaned.length - comma - 1
-            if (decimals in 1..2) cleaned.replace(",", ".") else cleaned.replace(",", "")
-        }
-        dot >= 0 -> {
-            val decimals = cleaned.length - dot - 1
-            if (decimals in 1..2) cleaned else cleaned.replace(".", "")
-        }
-        else -> cleaned
-    }
-    return normalized.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 && it <= 10000000 }?.let { (it * 100).roundToInt() }
+    val clean = value.trim().removeSuffix("€").removeSuffix("EUR").trimEnd()
+        .replace(Regex("""[ \u00a0\u202f](?=\d{3}(?:[ ,.\u00a0\u202f]|$))"""), ".")
+    if (!amountPattern.matches(clean)) return null
+    val fraction = fractionPattern.find(clean)
+    val whole = clean.take(fraction?.range?.first ?: clean.length).filter { it.isDigit() }
+    val euros = whole.ifEmpty { "0" }.toIntOrNull() ?: return null
+    val minor = fraction?.groupValues?.get(1)?.padEnd(2, '0')?.toInt() ?: 0
+    return (euros * 100L + minor).takeIf { it <= 1_000_000_000L }?.toInt()
 }
 fun detectAmount(text: String): Int? {
     val lines = text.lines()
     val regex = Regex("\\b(?:\\d{1,3}(?:\\.\\d{3})*|\\d+),\\d{2}\\b")
     return lines.flatMapIndexed { index, line ->
+        val direct = listOf("gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag").any(line.lowercase()::contains)
         val context = lines.subList((index-1).coerceAtLeast(0), (index+2).coerceAtMost(lines.size)).joinToString(" ").lowercase()
-        regex.findAll(line).mapNotNull { m -> parseCents(m.value)?.let { it to (it.toDouble() + if (listOf("gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag", "summe", "gesamt").any(context::contains)) 100000000.0 else 0.0) } }.toList()
+        regex.findAll(line).mapNotNull { m -> parseCents(m.value)?.let { it to (it.toDouble() + if (direct) 3e9 else if (listOf("gesamtbetrag", "rechnungsbetrag", "zu zahlen", "zahlbetrag", "endbetrag", "summe", "gesamt").any(context::contains)) 1.1e9 else 0.0) } }.toList()
     }.maxByOrNull { it.second }?.first
 }
 class MainActivity: FragmentActivity() {
@@ -135,6 +132,7 @@ class MainActivity: FragmentActivity() {
         val path = pendingPhoto
         pendingPhoto = null
         if (taken && path != null && File(path).length() > 0) {
+            selectedPhoto?.let { File(it).delete() }
             selectedPhoto = path
             presentPhoto(path)
             scan(Uri.fromFile(File(path)))
@@ -151,6 +149,7 @@ class MainActivity: FragmentActivity() {
                 val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("Kein Bildzugriff")
                 input.use { stream -> target.outputStream().use { output -> stream.copyTo(output) } }
                 if (target.length() == 0L) throw IllegalStateException("Bild ist leer")
+                selectedPhoto?.let { File(it).delete() }
                 selectedPhoto = target.absolutePath
                 presentPhoto(target.absolutePath)
                 scan(Uri.fromFile(target))
@@ -295,7 +294,7 @@ class MainActivity: FragmentActivity() {
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
     private fun newPhoto(): File = File(filesDir, "photos/${UUID.randomUUID()}.jpg").apply { parentFile?.mkdirs() }
 
-    private fun screen(title: String, subline: String) {
+    private fun screen(title: String, subline: String, showTheme: Boolean = true) {
         // Window insets apply to a non-scrolling parent, so content cannot
         // slide underneath the status bar while the user edits a bill.
         val shell = FrameLayout(this).apply { setBackgroundColor(Brand.background) }
@@ -322,7 +321,7 @@ class MainActivity: FragmentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         topline.addView(txt("WA—CI   /   ARZTKOSTEN", 11f, Brand.teal, true), LinearLayout.LayoutParams(0, -2, 1f))
-        topline.addView(btn(if (Brand.darkMode) "☀  LIGHT" else "☾  DARK", false) { toggleAppearance() },
+        if (showTheme) topline.addView(btn(if (Brand.darkMode) "☀  LIGHT" else "☾  DARK", false) { toggleAppearance() },
             LinearLayout.LayoutParams(px(110), px(44)))
         root.addView(topline)
         root.addView(gap(12))
@@ -354,8 +353,11 @@ class MainActivity: FragmentActivity() {
             textSize = 16f
             setTextColor(Brand.inputText)
             setHintTextColor(Brand.inputHint)
-            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            if (numeric && Build.VERSION.SDK_INT >= 24) imeHintLocales = android.os.LocaleList.forLanguageTags("de-DE")
+            if (numeric) {
+                keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789,.")
+                setRawInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+                if (Build.VERSION.SDK_INT >= 24) imeHintLocales = android.os.LocaleList.forLanguageTags("de-DE")
+            } else inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setPadding(px(16), px(12), px(16), px(12))
             background = Brand.shape(Brand.inputBackground, px(13).toFloat(), Brand.inputBorder)
             minHeight = px(52)
@@ -387,20 +389,28 @@ class MainActivity: FragmentActivity() {
         }
     }
     private fun scan(uri: Uri) {
+        val field = amountInput ?: return
+        val path = selectedPhoto
         try {
             val image = InputImage.fromFilePath(this, uri)
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             recognizer.process(image)
                 .addOnSuccessListener { result ->
+                    if (path != selectedPhoto || field !== amountInput) return@addOnSuccessListener
+                    if (field.text.isNotBlank()) {
+                        scanLabel?.text = "Vorhandenen Betrag bitte mit dem Foto abgleichen."
+                        return@addOnSuccessListener
+                    }
                     val found = detectAmount(result.text)
                     if (found != null) {
-                        amountInput?.setText(String.format(Locale.GERMANY, "%.2f", found / 100.0))
+                        field.setText(String.format(Locale.GERMANY, "%.2f", found / 100.0))
                         scanLabel?.text = "✓ Betrag lokal erkannt. Bitte vor dem Speichern prüfen."
                     } else {
                         scanLabel?.text = "Kein Betrag erkannt. Bitte manuell eingeben."
                     }
                 }
                 .addOnFailureListener {
+                    if (path != selectedPhoto || field !== amountInput) return@addOnFailureListener
                     scanLabel?.text = "Erkennung fehlgeschlagen. Bitte Betrag manuell eingeben."
                 }
                 .addOnCompleteListener { recognizer.close() }
@@ -426,13 +436,16 @@ class MainActivity: FragmentActivity() {
         catch (_: Exception) { scanLabel?.text = "Galerie nicht verfügbar"; toast("Die Bilderauswahl konnte nicht geöffnet werden.") }
     }
     private fun overview() {
+        selectedPhoto?.let { File(it).delete() }
+        selectedPhoto = null
+        amountInput = null
         ReminderScheduler.sync(this)
         currentScreen = { overview() }
         screen("Deine Erstattungen", "Alle Rechnungen. Ein klarer Überblick.")
         val items = db.all()
-        val paid = items.sumOf { it.bhReceived + it.pkvReceived }
-        val openBh = items.sumOf { it.bhOpen }
-        val openPkv = items.sumOf { it.pkvOpen }
+        val paid = items.sumOf { it.bhReceived.toLong() + it.pkvReceived }
+        val openBh = items.sumOf { it.bhOpen.toLong() }
+        val openPkv = items.sumOf { it.pkvOpen.toLong() }
         val hero = Brand.card(this, Brand.hero)
         hero.addView(txt("NOCH OFFEN", 12f, 0xFF9FB4CC.toInt(), true))
         hero.addView(gap(8))
@@ -452,7 +465,7 @@ class MainActivity: FragmentActivity() {
         cardTitle("Erstattungen nach Träger", split)
         infoRow(split, "Beihilfe · noch offen", money(openBh), Brand.orange)
         infoRow(split, "PKV · noch offen", money(openPkv), Brand.orange)
-        infoRow(split, "Rechnungsvolumen", money(items.sumOf { it.cents }))
+        infoRow(split, "Rechnungsvolumen", money(items.sumOf { it.cents.toLong() }))
         addCard(split)
         root.addView(btn("＋  Neue Rechnung erfassen") { create() })
         root.addView(gap(24))
@@ -490,7 +503,7 @@ class MainActivity: FragmentActivity() {
         currentScreen = { create() }
         selectedPhoto = null
         pendingPhoto = null
-        screen("Neue Rechnung", "Foto erfassen und Beträge aufteilen.")
+        screen("Neue Rechnung", "Foto erfassen und Beträge aufteilen.", showTheme = false)
         val photoCard = Brand.card(this)
         cardTitle("01   Rechnungsfoto", photoCard)
         photoCard.addView(txt("Die Texterkennung läuft auf deinem Gerät – ohne Cloud-KI.", 13f, Brand.muted))
@@ -556,6 +569,7 @@ class MainActivity: FragmentActivity() {
             }
             try {
                 db.add(title.text.toString().trim().ifEmpty { "Arztrechnung" }, cents, share, date.toString(), selectedPhoto)
+                selectedPhoto = null
                 overview()
             } catch (_: Exception) { toast("Rechnung konnte nicht gespeichert werden.") }
         })
@@ -610,7 +624,7 @@ class MainActivity: FragmentActivity() {
             if (received < claim) {
                 card.addView(btn("✓  Gesamten Betrag von $name erhalten") {
                     try {
-                        db.payment(inv.id, column, claim)
+                        db.payment(inv.id, column, claim, claim)
                         ReminderScheduler.sync(this)
                         detail(db.all().first { it.id == inv.id })
                     } catch (_: Exception) { toast("Erstattung konnte nicht gespeichert werden.") }
@@ -624,11 +638,13 @@ class MainActivity: FragmentActivity() {
                         return@btn
                     }
                     try {
-                        db.payment(inv.id, column, received + cents)
+                        db.payment(inv.id, column, received + cents, claim)
                         ReminderScheduler.sync(this)
                         detail(db.all().first { it.id == inv.id })
                     } catch (_: Exception) { toast("Zahlung konnte nicht gespeichert werden.") }
                 })
+            } else {
+                card.addView(txt(if (claim == 0) "Kein Anspruch" else "✓ Vollständig erhalten", 14f, Brand.teal, true))
             }
             if (received > 0) {
                 card.addView(gap(10))
@@ -641,7 +657,7 @@ class MainActivity: FragmentActivity() {
                         .setPositiveButton("Speichern") { _, _ ->
                             val value = parseCents(edit.text.toString())
                             if (value == null || value > claim) toast("Ungültiger Betrag")
-                            else try { db.payment(inv.id, column, value); ReminderScheduler.sync(this); detail(db.all().first { it.id == inv.id }) }
+                            else try { db.payment(inv.id, column, value, claim); ReminderScheduler.sync(this); detail(db.all().first { it.id == inv.id }) }
                             catch (_: Exception) { toast("Korrektur fehlgeschlagen") }
                         }.show()
                 })
